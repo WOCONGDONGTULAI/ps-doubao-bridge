@@ -4,6 +4,7 @@ const path = require('node:path');
 const os = require('node:os');
 const bridge = require('./ps/bridge');
 const flow = require('./automation');
+const server = require('./server');
 
 const BRIDGE_DIR = bridge.BRIDGE_DIR;
 let win = null;
@@ -23,6 +24,9 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     bridge.ensureDir();
+
+    // 给 PS 面板用的本地接口（127.0.0.1:17860）
+    server.start({ showWindow: () => { if (win) { win.show(); win.focus(); } } });
 
     session.defaultSession.setUserAgent(UA);
     try { session.fromPartition('persist:doubao').setUserAgent(UA); } catch (e) { log('ua fail', e.message); }
@@ -61,6 +65,9 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     ipcMain.handle('debug:log', async (_e, msg) => { log(String(msg)); return { ok: true }; });
+
+    // 收回后台：面板在 PS 里跑，窗口没必要一直占着
+    ipcMain.handle('app:hide', async () => { try { win.hide(); } catch (_) {} return { ok: true }; });
 
     // ---- 主流程：选区 → 上传 → 发送 → 等图 → 贴回 + 蒙版 ----
     ipcMain.handle('flow:run', async (e, payload) => {
@@ -124,6 +131,7 @@ if (!app.requestSingleInstanceLock()) {
         nodeIntegration: false,
         webviewTag: true,
         sandbox: false,
+        backgroundThrottling: false,
       },
     });
 
@@ -147,4 +155,7 @@ if (!app.requestSingleInstanceLock()) {
   }).catch(e => log('STARTUP FAIL', e && e.stack ? e.stack : String(e)));
 
   app.on('window-all-closed', () => app.quit());
+
+  // 点 Dock 图标把窗口叫回来
+  app.on('activate', () => { if (win) { win.show(); win.focus(); } });
 }

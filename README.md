@@ -1,19 +1,34 @@
 # 豆包直连 PS
 
-一个独立的 Electron 窗口，把豆包网页和自己写的 Photoshop 桥接拼在一起：**PS 里框住一块 → 说一句话 → 出图自动贴回原位并加图层蒙版**。
+面板直接停在 PS 的「增效工具」里，跟飞鱼图灵那些并排：**PS 里框住一块 → 说一句话 → 出图自动贴回原位并加图层蒙版**。
 
 不需要 API Key，不花钱，也不用管豆包装的是哪个版本。
 
-## 为什么是独立窗口，而不是 PS 插件
+## 两个部件
 
-PS 的两种插件容器都卡死在这件事上：
+| 部件 | 在哪 | 干什么 |
+|---|---|---|
+| **UXP 面板**（`uxp/`） | PS 增效工具里 | 就是你看得见的那个框：选区缩略图、指令输入、贴回方式、执行按钮、实时进度 |
+| **后台 App**（`.`） | 独立进程，可收到后台 | 真正干活：读 PS 选区、操作豆包网页、取图、贴回加蒙版 |
 
-| 容器 | 卡在哪 |
-|---|---|
-| UXP（增效工具） | `<webview>` 完全隔离，只开放 `postMessage`，**读不到页面 DOM**，抓不到豆包出的图 |
-| CEP（窗口 > 扩展旧版） | 内核停在 Chromium 99，跑不动 2026 年的豆包前端；且本机需 Rosetta |
+面板不碰豆包，后台不碰 UI，两边靠 `127.0.0.1:17860` 上的几个 HTTP 接口说话：
 
-所以这里把容器踢开：自己开一个 BrowserWindow 加载 `www.doubao.com`，窗口归我们所有，`executeJavaScript` 想读什么读什么；PS 那一侧走 AppleScript/`open -a` 让 PS 自己跑 ExtendScript，结果用文件回传。
+```
+GET  /ping     还活着吗 / 豆包页面就绪没 / 忙不忙
+POST /run      {prompt, maskMode} → 起一单，立刻返回 taskId
+GET  /state    当前步骤、是否完成、结果（bounds / mask / 选区图路径）
+GET  /img      把桥目录里的 PNG 转成 data URI，面板拿来当缩略图
+POST /show     把后台窗口叫出来
+```
+
+## 为什么面板只做 UI，不直接嵌豆包网页
+
+UXP 的 `<webview>` 是**完全隔离**的：没有 `executeScript`，也没有 preload，只能 `postMessage` 跟页面说话。豆包页面不是我们的，它不会响应我们的消息 —— 上传选区、点发送、抓生成图，一样都做不了。
+
+所以豆包只能待在能执行 JS 的容器里（Electron），面板就当遥控器。这样面板里干净、能 dock、不挡画布，豆包缩到后台继续跑。
+
+另一条被否掉的路是 CEP（窗口 > 扩展旧版）：内核停在 Chromium 99，跑不动现在的豆包前端，而且本机得用 Rosetta 起 PS。
+
 
 ## 链路
 
@@ -77,6 +92,12 @@ macOS 12 最高只能跑 Electron 43。Electron 44 起要求 macOS 13+。
 **6. `File.path` 已移除**
 Electron 32+ 拿不到 `File.path`，preload 里改用 `webUtils.getPathForFile(file)`。
 
+**7. UXP 插件只在 PS 启动时扫一次**
+装进 `External/` 之后不重启 PS，增效工具里永远看不到。改代码也一样，改完得重启 PS（或每次用 UXP Developer Tool 重载）。
+
+**8. 插件目录名要和 manifest 的 id 对齐**
+目录是 `<id>_<version>`。同一个 id 放两份会互相顶掉，升级前先把旧目录挪走。
+
 ## 页面自动化（automation.js）
 
 豆包页面里用到的句柄，都是实测抓出来的：
@@ -110,15 +131,32 @@ Electron 32+ 拿不到 `File.path`，preload 里改用 `webUtils.getPathForFile(
 
 ## 当前进度
 
+- ✅ PS 增效工具里的原生面板（UXP），可停靠可浮动
 - ✅ 选区导出（摊方）
 - ✅ 贴回对齐，误差 0
 - ✅ 导入后加图层蒙版，像素级验证
 - ✅ 上传 → 填词 → 发送 → 等图 → 下载 → 贴回，全链路实测通过（200×150 选区换成木质纹理，边界严格落在原选区）
 - ⏳ 一次只跑一张，多图/局部重绘（框选交互）未做
 
-## 启动
+## 装法
 
-```bash
-npm install
-env -u ELECTRON_RUN_AS_NODE ./node_modules/.bin/electron .
-```
+1. **面板**：把 `uxp/` 整个拷到
+   `~/Library/Application Support/Adobe/UXP/Plugins/External/doubao-ps-panel_1.0.0`
+2. **后台**：`npm install`，然后
+   ```bash
+   env -u ELECTRON_RUN_AS_NODE ./node_modules/.bin/electron . --no-sandbox --disable-gpu
+   ```
+   （`env -u ELECTRON_RUN_AS_NODE` 不能省，否则 Electron 会把自己当 node 跑）
+3. **重启 Photoshop** —— UXP 插件只在启动时扫一次，装完不重启是不会出现的
+4. 打开「窗口 > 增效工具」（或插件面板停靠区），点「豆包直连」
+5. 面板右上角圆点变绿就通了。第一次用要在后台窗口里登一次豆包，登录态存在 `persist:doubao` 分区，之后不用再登
+
+## 用法
+
+1. PS 里用**矩形选框**框住要改的地方
+2. 面板里写一句：`把这块换成老木头纹理，保留原来的光影`
+3. 执行
+4. 回来的时候已经是一张新图层贴在原位，默认还带着「只保留选区内」的蒙版
+
+`Enter` 直接执行，`Shift+Enter` 换行。整个流程 20～40 秒，主要卡在豆包出图。
+

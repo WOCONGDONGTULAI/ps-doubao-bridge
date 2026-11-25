@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="bar">
+    <div class="dot" id="dot"></div>
+    <div class="status" id="status">正在连接后台…</div>
+    <button class="mini" id="btnPing">自检</button>
+  </div>
+
+  <div class="preview" id="preview">
+    <div class="empty" id="emptyTip">在 PS 里用矩形选框框住要改的地方</div>
+    <img id="thumb" />
+  </div>
+
+  <div class="label">要豆包怎么改</div>
+  <textarea id="prompt" placeholder="例如：把这块换成老木头纹理，保留原来的光影"></textarea>
+
+  <div class="label">贴回后</div>
+  <select id="maskMode">
+    <option value="clip">加图层蒙版 · 只保留选区内</option>
+    <option value="reveal">加图层蒙版 · 显示全部</option>
+    <option value="none">不加蒙版</option>
+  </select>
+
+  <button id="btnRun" class="primary">执行</button>
+
+  <div class="progress" id="progress"><div class="fill" id="fill"></div></div>
+  <div class="step" id="step">等待指令</div>
+
+  <div class="foot">
+    <span id="footHint">选区 → 写一句 → 执行</span>
+    <a id="btnShow" class="link">显示后台窗口</a>
+  </div>
+
+  <script src="main.js"></script>
+</body>
+</html>

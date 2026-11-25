@@ -1,0 +1,47 @@
+{
+  "manifestVersion": 5,
+  "id": "doubao-ps-panel",
+  "name": "豆包直连",
+  "version": "1.0.0",
+  "main": "index.html",
+  "host": [
+    {
+      "app": "PS",
+      "minVersion": "24.0.0",
+      "data": {
+        "apiVersion": 2
+      }
+    }
+  ],
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "doubaoPanel",
+      "label": {
+        "default": "豆包直连"
+      },
+      "minimumSize": {
+        "width": 260,
+        "height": 380
+      },
+      "maximumSize": {
+        "width": 1200,
+        "height": 1600
+      },
+      "preferredDockedSize": {
+        "width": 300,
+        "height": 680
+      },
+      "preferredFloatingSize": {
+        "width": 320,
+        "height": 700
+      }
+    }
+  ],
+  "requiredPermissions": {
+    "localFileSystem": "fullAccess",
+    "network": {
+      "domains": "all"
+    }
+  }
+}

@@ -186,7 +186,16 @@ async function runFlow(opts) {
   const placed = await bridge.placeResult(file, ex.square, ex.sel, maskMode);
   log('placed ' + JSON.stringify(placed));
 
-  return { ok: true, file, bounds: placed.bounds, mask: placed.mask, hasMask: placed.hasMask };
+  return {
+    ok: true,
+    file,
+    selPng: ex.png,
+    sel: ex.sel,
+    square: ex.square,
+    bounds: placed.bounds,
+    mask: placed.mask,
+    hasMask: placed.hasMask,
+  };
 }
 
 module.exports = { runFlow, findGuest, inPage, downloadImage };
