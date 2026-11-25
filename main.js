@@ -70,7 +70,10 @@ if (!app.requestSingleInstanceLock()) {
     }
 
     // 给 PS 面板用的本地接口（127.0.0.1:17860）
-    server.start({ showWindow: () => showMain() });
+    server.start({
+      showWindow: () => showMain(),
+      quitApp: () => { app.isQuitting = true; app.quit(); },
+    });
 
     session.defaultSession.setUserAgent(UA);
     try { session.fromPartition('persist:doubao').setUserAgent(UA); } catch (e) { log('ua fail', e.message); }
@@ -189,20 +192,18 @@ if (!app.requestSingleInstanceLock()) {
     win.center();
 
     // 关窗口只是收起来，不退出：后台要一直替 PS 干活
+    // Dock 图标留着 —— 用户习惯从 Dock 点回来，藏掉反而找不着
     win.on('close', (e) => {
       if (!app.isQuitting) {
         e.preventDefault();
         win.hide();
-        // 静默模式收回窗口时把 Dock 图标也收掉，回到纯菜单栏状态
-        if (SILENT) { try { app.dock.hide(); } catch (_) {} }
       }
     });
 
     makeTray();
 
-    if (SILENT) {
-      try { app.dock.hide(); } catch (_) {}
-    } else {
+    // 静默 = 不主动弹窗口，Dock 和菜单栏图标都留着，随时能点回来
+    if (!SILENT) {
       win.show();
       win.focus();
     }

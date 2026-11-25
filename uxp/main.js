@@ -115,28 +115,15 @@ async function doLaunch(manual) {
   }
 
   // 起来后立刻追一轮，连上就停，不用等下一次定时 ping
+  // 注意：启动全程静默，不主动弹窗 —— 想看就点右下角「显示后台窗口」
   let tries = 0;
-  const t0 = Date.now();
   clearTimeout(launchTimer);
   const chase = async () => {
     tries += 1;
     const r = await ping();
     if (r) {
-      if (!manual || r.doubaoReady) {
-        setStep('后台已连接，可以执行了');
-        return;
-      }
-      // 豆包页面还在加载，先别当成「没登录」；给它十几秒，仍不就绪才亮窗口
-      if (Date.now() - t0 < 12000) {
-        launchTimer = setTimeout(chase, 1200);
-        return;
-      }
-      try {
-        await post('/show', {});
-        setStep('后台已连接 · 在弹出的窗口里登录豆包');
-      } catch (e) {
-        setStep('后台已连接，可以执行了');
-      }
+      if (r.doubaoReady) setStep('后台已连接，可以执行了');
+      else setStep('后台已连接 · 豆包没登录，点右下角「显示后台窗口」');
       return;
     }
     if (tries < 40) launchTimer = setTimeout(chase, 1000);
@@ -165,6 +152,22 @@ async function run() {
   const prompt = el('prompt').value.trim();
   if (!prompt) {
     setStep('先写一句要豆包怎么改');
+    return;
+  }
+
+  // 先确认后台和豆包都活着，别跑到一半才失败
+  let st = null;
+  try {
+    st = await get('/ping');
+  } catch (e) {
+    setStep('后台没启动，先点上面的「启动」');
+    setLaunchVisible(true);
+    return;
+  }
+  if (!st.doubaoReady) {
+    // 这是唯一会主动弹窗的时机：用户真的要干活了，才把窗口亮出来让他登录
+    setStep('豆包还没登录，正在打开窗口…');
+    try { await post('/show', {}); } catch (e) {}
     return;
   }
 

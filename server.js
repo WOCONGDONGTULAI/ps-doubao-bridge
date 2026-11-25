@@ -51,6 +51,7 @@ function safePath(p) {
 }
 
 let showWin = () => {};
+let quitApp = () => {};
 
 function startRun(payload) {  if (state.running) return { ok: false, error: '上一单还在跑，等它完成' };
 
@@ -120,6 +121,14 @@ function handler(req, res) {
     });
   }
 
+  // 优雅退出：走 app.quit() 让 Chromium 把 cookie/登录态落盘，
+  // 直接 kill 会丢掉未 flush 的登录信息
+  if (url.pathname === '/quit') {
+    send(res, 200, { ok: true });
+    setTimeout(() => { try { quitApp(); } catch (_) {} }, 200);
+    return;
+  }
+
   if (url.pathname === '/show') {
     let visible = null;
     try { visible = showWin(); } catch (_) {}
@@ -143,6 +152,7 @@ function handler(req, res) {
 
 function start(opts) {
   if (opts && typeof opts.showWindow === 'function') showWin = opts.showWindow;
+  if (opts && typeof opts.quitApp === 'function') quitApp = opts.quitApp;
   const srv = http.createServer(handler);
   srv.on('error', (e) => {
     if (e.code === 'EADDRINUSE') return; // 已经有一个在跑，忽略
