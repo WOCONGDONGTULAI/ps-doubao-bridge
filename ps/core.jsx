@@ -85,7 +85,8 @@ function dayuMaskStep(doc, mode, selStr) {
 }
 
 // ---------------- 导出选区 ----------------
-function dayuExport(taskId, outDir) {
+// scope: 'doc' 整幅画面（默认，AI 能看到完整上下文）| 'sel' 只传框住的那块
+function dayuExport(taskId, outDir, scope) {
     var out = '';
     var ok = 0;
     var err = '';
@@ -115,10 +116,30 @@ function dayuExport(taskId, outDir) {
         var w = r - l, h = b - t;
         if (w < 2 || h < 2) throw new Error('选区太小');
 
-        // 按原选区比例导出，不再摊成正方形：
-        // 摊方会让上传图带进选区外一大片内容，用户要的是「框多大就传多大」
+        // 整幅上传时 rect 就是整张画布，回来贴满全图，靠蒙版只露选区
+        var useSel = String(scope || 'doc') === 'sel';
+        var RL = useSel ? l : 0;
+        var RT = useSel ? t : 0;
+        var RW = useSel ? w : docW;
+        var RH = useSel ? h : docH;
+
         dup = doc.duplicate('dayu_dup_' + taskId);
-        dup.crop([l, t, r, b]);
+        if (useSel) dup.crop([l, t, r, b]);
+
+        // 豆包出图固定 1536，输入长边超过 2048 纯属浪费：
+        // 整幅 3648×5472 直接导是 57MB，塞进页面会把上传卡死
+        var maxSide = 2048;
+        var curW = useSel ? w : docW;
+        var curH = useSel ? h : docH;
+        if (curW > maxSide || curH > maxSide) {
+            var k = maxSide / Math.max(curW, curH);
+            dup.resizeImage(
+                UnitValue(Math.round(curW * k), 'px'),
+                UnitValue(Math.round(curH * k), 'px'),
+                72,
+                ResampleMethod.BICUBICSHARPER
+            );
+        }
 
         var pngPath = outDir + '/sel_' + taskId + '.png';
         dup.saveAs(new File(pngPath), new PNGSaveOptions(), true, Extension.LOWERCASE);
@@ -130,7 +151,8 @@ function dayuExport(taskId, outDir) {
             '"ok":1,' +
             '"png":"' + dayuEsc(pngPath) + '",' +
             '"sel":[' + l + ',' + t + ',' + r + ',' + b + '],' +
-            '"rect":[' + l + ',' + t + ',' + w + ',' + h + '],' +
+            '"rect":[' + RL + ',' + RT + ',' + RW + ',' + RH + '],' +
+            '"scope":"' + (useSel ? 'sel' : 'doc') + '",' +
             '"doc":[' + docW + ',' + docH + '],' +
             '"hasSel":' + hasSel +
             '}';

@@ -69,6 +69,7 @@ function startRun(payload) {  if (state.running) return { ok: false, error: '上
       const r = await flow.runFlow({
         prompt: payload.prompt,
         maskMode: payload.maskMode,
+        uploadScope: payload.uploadScope,
         onStep: (m) => { state.step = m; },
       });
       state.result = r;

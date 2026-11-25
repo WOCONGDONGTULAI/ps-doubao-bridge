@@ -159,8 +159,8 @@ async function runFlow(opts) {
   if (!wc) throw new Error('豆包页面不在');
 
   step('读取 PS 选区…');
-  const ex = await bridge.exportSelection();
-  log('export sel=' + ex.sel + ' rect=' + ex.rect + ' kb=' + Math.round(ex.base64.length / 1365));
+  const ex = await bridge.exportSelection(opts.uploadScope || 'doc');
+  log('export scope=' + ex.scope + ' sel=' + ex.sel + ' rect=' + ex.rect + ' kb=' + Math.round(ex.base64.length / 1365));
 
   step('把选区图发到豆包…');
   await uploadImage(ex.base64, wc);

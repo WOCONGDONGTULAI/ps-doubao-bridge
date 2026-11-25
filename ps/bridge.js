@@ -86,10 +86,10 @@ async function ping() {
   return runTask('Ping', ['ping_' + Date.now(), ensureDir()], 8000);
 }
 
-async function exportSelection() {
+async function exportSelection(scope) {
   const dir = ensureDir();
   const taskId = 'sel_' + Date.now().toString(36);
-  const data = await runTask('Export', [taskId, dir], 60000);
+  const data = await runTask('Export', [taskId, dir, scope === 'sel' ? 'sel' : 'doc'], 60000);
   const b64 = fs.readFileSync(data.png).toString('base64');
   return { ...data, taskId, base64: b64 };
 }
