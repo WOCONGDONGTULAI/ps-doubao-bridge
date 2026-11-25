@@ -36,10 +36,11 @@ function log(...args) {
 
 function showMain() {
   if (!win) return false;
+  // 窗口本身是 alwaysOnTop 的，即使不抢焦点也会浮在最上面，
+  // 所以不为了焦点去 app.dock.show() —— 那会把 Dock 图标又亮出来
   try { win.show(); } catch (_) {}
-  // 静默启动时 Dock 是隐藏的，这里顺手恢复一下，窗口才拿得到焦点
-  try { app.dock.show(); } catch (_) {}
   try { win.focus(); } catch (_) {}
+  try { app.focus({ steal: true }); } catch (_) {}
   try { return win.isVisible(); } catch (_) { return false; }
 }
 
@@ -50,6 +51,7 @@ function makeTray() {
     tray = new Tray(icon);
     tray.setToolTip('AI 直联 · 后台运行中');
     tray.on('click', () => showMain());
+    log('tray ok', 'icon=' + (icon.isEmpty() ? 'EMPTY' : 'valid'));
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '打开窗口', click: () => showMain() },
       { label: '收起到后台', click: () => { try { win.hide(); } catch (_) {} } },
@@ -218,8 +220,11 @@ if (!app.requestSingleInstanceLock()) {
 
     makeTray();
 
-    // 静默 = 不主动弹窗口，Dock 和菜单栏图标都留着，随时能点回来
-    if (!SILENT) {
+    // 静默 = 不弹窗口 + 不进 Dock，只留菜单栏一个图标。
+    // Dock 里那一格对「后台常驻」这种工具是纯噪音，用户明确要求藏掉。
+    if (SILENT) {
+      try { app.dock.hide(); } catch (_) {}
+    } else {
       win.show();
       win.focus();
     }
