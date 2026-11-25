@@ -96,29 +96,27 @@ btnPing.addEventListener('click', async () => {
 });
 
 btnRun.addEventListener('click', async () => {
+  const prompt = (promptEl.value || '').trim();
+  if (!prompt) { setStatus('先写一句你要怎么改', 'err'); promptEl.focus(); return; }
   btnRun.disabled = true;
+  btnRun.textContent = '进行中';
   try {
-    setStatus('正在从 Photoshop 取选区…');
-    const r = await window.dy.exportSelection();
-    if (!r.ok) { setStatus('取选区失败: ' + r.error, 'err'); return; }
-    lastExport = r;
-    pinImage(r.base64);
-    setStatus(`已取到选区 ${r.square[2]}×${r.square[2]}（选区 ${r.sel[2] - r.sel[0]}×${r.sel[3] - r.sel[1]}）· 出图后把图拖进来`, 'ok');
-    await window.dy.log('export ' + JSON.stringify({ sel: r.sel, square: r.square }));
+    setStatus('开始…');
+    const r = await window.dy.runFlow({ prompt: prompt, maskMode: maskMode() });
+    if (!r.ok) { setStatus('失败: ' + r.error, 'err'); return; }
+    const b = r.bounds || [0, 0, 0, 0];
+    setStatus(`已贴回 ${b[2] - b[0]}×${b[3] - b[1]} @ (${b[0]},${b[1]}) · ${MASK_LABEL[r.mask] || r.mask}`, 'ok');
+    promptEl.value = '';
+    await window.dy.log('flow ok ' + JSON.stringify(r));
   } finally {
     btnRun.disabled = false;
+    btnRun.textContent = '执行';
   }
 });
 
-function pinImage(b64) {
-  let im = document.getElementById('pin');
-  if (!im) {
-    im = document.createElement('img');
-    im.id = 'pin';
-    im.style.cssText = 'position:absolute;right:8px;bottom:84px;width:90px;height:90px;object-fit:cover;border-radius:8px;border:1px solid #3a3f4b;z-index:9';
-    document.body.appendChild(im);
-  }
-  im.src = 'data:image/png;base64,' + b64;
+// 主进程推过来的进度
+if (window.dy.onStep) {
+  window.dy.onStep((msg) => setStatus(msg));
 }
 
 promptEl.addEventListener('keydown', (e) => {
@@ -151,16 +149,19 @@ window.addEventListener('drop', async (e) => {
     setStatus('只支持图片文件：' + file.name, 'err');
     return;
   }
-  if (!lastExport) {
-    setStatus('先点「执行」取一次选区，才知道要贴回哪儿', 'err');
-    return;
-  }
   const filePath = window.dy.pathForFile(file);
   if (!filePath) { setStatus('拿不到文件路径，换「浏览器打开」再试', 'err'); return; }
 
   btnRun.disabled = true;
   setStatus('正在导入并加蒙版…');
   try {
+    // 拖图进来时还没取过选区，就先向 PS 要一次，作为贴回基准
+    if (!lastExport) {
+      setStatus('先向 PS 取一次选区…');
+      const ex = await window.dy.exportSelection();
+      if (!ex.ok) { setStatus('取选区失败: ' + ex.error, 'err'); return; }
+      lastExport = ex;
+    }
     const r = await window.dy.place({
       path: filePath,
       square: lastExport.square.join(','),

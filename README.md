@@ -77,13 +77,44 @@ macOS 12 最高只能跑 Electron 43。Electron 44 起要求 macOS 13+。
 **6. `File.path` 已移除**
 Electron 32+ 拿不到 `File.path`，preload 里改用 `webUtils.getPathForFile(file)`。
 
+## 页面自动化（automation.js）
+
+豆包页面里用到的句柄，都是实测抓出来的：
+
+| 用途 | 选择器 |
+|---|---|
+| 输入区 | `[data-testid="chat_input"]` |
+| 编辑器 | `div.tiptap.ProseMirror` |
+| 上传按钮 / 文件口 | `[data-testid="upload_file_button"]` / `input[type=file]`（隐藏，accept 含 png/jpeg/webp） |
+| 发送按钮 | `[data-testid="chat_input_send_button"]` |
+| 结果图 | `img[src*="rc_gen_image"]`，宽度 ≥ 256 |
+
+流程：
+
+1. `bridge.exportSelection()` 取选区 PNG（base64）
+2. 页面内 `atob` → `Uint8Array` → `File` → `DataTransfer` → 塞给 `input.files`，派发 `change`
+3. 等输入区出现 `img[src^="blob:"]` 预览，确认附件挂上了
+4. 编辑器聚焦 + 全选尾部 + `execCommand('insertText')` 写入描述
+5. 点发送
+6. 轮询新出现的 `rc_gen_image`，连续两次稳定且「正在生成」消失 → 取 URL
+7. **下载必须走窗口自己的会话**：`session.fromPartition('persist:doubao').fetch(url, {headers:{Referer:'https://www.doubao.com/'}})`
+8. `bridge.placeResult()` 贴回 + 加蒙版
+
+### 这一步踩到的坑
+
+**页面内 `fetch` 取不到图** —— CDN 是另一个域，CORS 直接 `Failed to fetch`；用 curl 裸请求是 403（缺 cookie 和 referer）。只有 `session.fetch` 三者齐备才下得来。也试过 `crossOrigin=anonymous` + canvas，同样过不去。
+
+**发送后会换 URL** —— `/chat/` 变成 `/chat/<id>`，页面里挂的 `window.__xxx` 状态会被清掉，所以流程里不能跨步骤依赖页面全局变量，每步都重新查 DOM。
+
+**提示词必须用 `execCommand`** —— 直接改 `innerText` 不会进 ProseMirror 的文档模型，发送出去是空的。
+
 ## 当前进度
 
-- ✅ 选区导出（摊方）实测通过
+- ✅ 选区导出（摊方）
 - ✅ 贴回对齐，误差 0
-- ✅ 导入后加图层蒙版，像素级验证通过
-- ⏳ 豆包页面内的「上传 + 填词 + 发送 + 等图」注入尚未接上（需要先登录一次）
-- ⏳ 窗口内拖入图片即可贴回（已实现，等豆包侧接完一起验）
+- ✅ 导入后加图层蒙版，像素级验证
+- ✅ 上传 → 填词 → 发送 → 等图 → 下载 → 贴回，全链路实测通过（200×150 选区换成木质纹理，边界严格落在原选区）
+- ⏳ 一次只跑一张，多图/局部重绘（框选交互）未做
 
 ## 启动
 
