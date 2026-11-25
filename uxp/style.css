@@ -29,8 +29,10 @@ body { display: flex; flex-direction: column; padding: 10px 12px 8px 12px; }
 .mini.go:hover { background-color: #5b7bff; }
 .mini.go:disabled { background-color: #33363d; color: #7c7f87; }
 
-/* 收起/展开：面板浮在画布角落时，收成一条只留「写描述 + 执行」的窄条 */
-.mini.chev { width: 22px; padding: 0; color: #9a9da5; font-size: 12px; }
+/* 收起/展开：面板浮在画布角落时，收成一条只留「写描述 + 执行」的窄条。
+   用中文而不是 ⌃ / ⌄ 这种符号：UXP 的字体不一定认这些字形，会渲染成一片空白，
+   看起来就像按钮被删了。 */
+.mini.chev { padding: 0 8px; color: #b9bcc4; }
 .mini.chev:hover { color: #e6e7ea; }
 
 body.compact #btnShow,
@@ -79,4 +81,6 @@ select {
 /* ---- 底部 ---- */
 .foot { display: flex; align-items: center; margin-top: auto; padding-top: 10px; border-top: 1px solid #2a2c31; }
 .foot span { flex: 1; color: #6a6d75; font-size: 10px; }
+/* 版本号：面板有没有加载到最新代码，看这一眼就知道 */
+.foot .ver { flex: 0 0 auto; color: #4a4d55; font-size: 9px; text-align: right; }
 .link { color: #6f8bff; font-size: 10px; }

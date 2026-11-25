@@ -288,8 +288,8 @@ const FOLD_KEY = 'aiFoldCompact';
 
 function setCompact(on, save) {
   document.body.className = on ? 'compact' : '';
-  el('btnFold').textContent = on ? '⌄' : '⌃';
-  el('btnFold').title = on ? '展开' : '收起';
+  el('btnFold').textContent = on ? '展开' : '收起';
+  el('btnFold').title = on ? '展开面板' : '收起面板';
 
   // 除了上面的 class，再直接控一遍 display ——
   // UXP 对 `body.compact .label` 这类后代选择器支持得没那么稳，
