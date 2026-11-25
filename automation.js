@@ -155,32 +155,78 @@ async function clickSend(wc) {
 }
 
 // 等新图出现且生成结束
-async function waitResult(wc, before, timeoutMs) {
+// 三个要点：
+//  1. 豆包自己失败时会显示「出了点问题，请稍后重试。」—— 必须立刻识别并报出来，
+//     否则会傻等到超时，用户只看到「超时」，根本不知道锅在豆包那边
+//  2. 判断「新错误」靠消息条数变化，不能只比文字：豆包每次的错误文案一模一样，
+//     重试时文本没变会被当成旧消息，又白等一轮
+//  3. 正常出图约 2 分 46 秒（实测），超时给到 5 分钟
+const RESULT_TIMEOUT = 300000;
+const ERR_RE = /出了点问题|请稍后重试|生成失败|无法生成|换个描述|试试别的描述|内容不合规/;
+
+// 点发送前记一下「最后一条回复」的状态，用来区分新错误和页面上的旧错误
+async function replyState(wc) {
+  const raw = await inPage(`(function(){
+    var boxes = document.querySelectorAll('[data-testid="message_text_content"]');
+    var last = boxes.length ? (boxes[boxes.length-1].innerText||'').replace(/\\s+/g,' ').trim() : '';
+    return JSON.stringify({ count: boxes.length, last: last.slice(0, 80) });
+  })()`, wc);
+  try { return JSON.parse(raw); } catch (e) { return { count: 0, last: '' }; }
+}
+
+async function waitResult(wc, before, beforeReply, timeoutMs, onTick) {
+  const limit = timeoutMs || RESULT_TIMEOUT;
   const seen = new Set(before || []);
+  const base = beforeReply || { count: 0, last: '' };
   const started = Date.now();
   let candidate = null;
   let stable = 0;
-  while (Date.now() - started < (timeoutMs || 180000)) {
+  let tick = 0;
+  let lastReport = 0;
+
+  while (Date.now() - started < limit) {
+    const sec = Math.round((Date.now() - started) / 1000);
+    // 等待期间把已等秒数打到面板上：进度条不动的时候，用户不知道该不该继续等
+    if (onTick && sec - lastReport >= 5) {
+      lastReport = sec;
+      try { onTick(sec); } catch (e) {}
+    }
     const raw = await inPage(`(function(){
       var imgs = [].slice.call(document.querySelectorAll('img')).filter(function(i){return /rc_gen_image/.test(i.src||'') && i.naturalWidth >= 256;});
+      var boxes = document.querySelectorAll('[data-testid="message_text_content"]');
+      var last = boxes.length ? (boxes[boxes.length-1].innerText||'').replace(/\\s+/g,' ').trim() : '';
       var tail = (document.body.innerText||'').replace(/\\s+/g,' ');
       return JSON.stringify({
         urls: imgs.map(function(i){return i.src;}),
-        sizes: imgs.map(function(i){return i.naturalWidth;}),
+        count: boxes.length,
+        reply: last.slice(0, 80),
         generating: /正在生成|生成中|正在绘制|正在创作/.test(tail.slice(-260))
       });
     })()`, wc);
     const d = JSON.parse(raw);
+
+    // 豆包自己报错了：新冒出来的消息、很短、命中错误话术 → 直接失败，别耗着
+    // 只比 count 不比文字：豆包每次的错误文案一模一样，重试时会因为文本相同而被漏判
+    if (d.count > base.count && d.reply && d.reply.length < 80 && ERR_RE.test(d.reply)) {
+      log('doubao error bubble: ' + d.reply);
+      throw new Error('豆包返回：' + d.reply + '（再点一次「执行」重试）');
+    }
+
     const fresh = d.urls.filter(u => !seen.has(u));
     if (fresh.length) {
       const u = fresh[fresh.length - 1];
       if (u === candidate) stable++; else { candidate = u; stable = 0; }
       if (stable >= 2 && !d.generating) return u;
     }
+
+    if (++tick % 12 === 0) {
+      log('waiting result ' + Math.round((Date.now() - started) / 1000) + 's imgs=' + d.urls.length + ' gen=' + d.generating);
+    }
     await sleep(1200);
   }
+
   if (candidate) return candidate;
-  throw new Error('等生成结果超时（3 分钟）');
+  throw new Error('等豆包出图超时（已等 ' + Math.round(limit / 1000) + ' 秒，可再点「执行」重试）');
 }
 
 // 用窗口自己的会话下载图片（CDN 需要 cookie + referer）
@@ -224,10 +270,13 @@ async function runFlow(opts) {
   await setPrompt(prompt || '按这个描述修改图片', wc);
 
   const before = await snapshotImages(wc);
+  const beforeReply = await replyState(wc);
   step('发送，等豆包出图…');
   await clickSend(wc);
 
-  const url = await waitResult(wc, before);
+  const url = await waitResult(wc, before, beforeReply, RESULT_TIMEOUT, (sec) => {
+    step('等豆包出图… ' + sec + 's');
+  });
   log('result url=' + url.slice(0, 90));
 
   step('下载生成图…');
