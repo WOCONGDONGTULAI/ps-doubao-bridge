@@ -100,7 +100,7 @@ function handler(req, res) {
   if (url.pathname === '/ping') {
     return send(res, 200, {
       ok: true,
-      app: '豆包直连 PS',
+      app: 'AI 直联',
       doubaoReady: !!flow.findGuest(),
       busy: state.running,
       port: PORT,

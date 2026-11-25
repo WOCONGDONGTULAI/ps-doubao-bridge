@@ -1,6 +1,9 @@
 // 豆包直连 · PS 面板
 // 面板只负责「发指令 + 看进度」，真正的选区导出、豆包操作、贴回蒙版都在后台的 App 里做
 const BASE = 'http://127.0.0.1:17860';
+// 随 PS 启动：插件被 PS 加载时就检查后台，不在就拉起来
+const APP_PATH = '/Users/xiaominr/Applications/AI直联.app';
+let lastLaunchTry = 0;
 
 const el = (id) => document.getElementById(id);
 
@@ -55,8 +58,22 @@ async function ping() {
     return true;
   } catch (e) {
     setDot('off');
-    el('status').textContent = '后台没开 · 先打开「豆包直连 PS」';
+    el('status').textContent = '后台没起，正在拉起…';
+    ensureBackend();
     return false;
+  }
+}
+
+// 把后台 App 拉起来（1 分钟内只尝试一次，失败也不刷屏）
+async function ensureBackend() {
+  if (Date.now() - lastLaunchTry < 60000) return;
+  lastLaunchTry = Date.now();
+  try {
+    const uxp = require('uxp');
+    await uxp.shell.openPath(APP_PATH);
+    setStep('后台启动中，几秒后自动连上…');
+  } catch (err) {
+    setStep('没能自动启动，请手动打开「应用程序 > AI直联」');
   }
 }
 

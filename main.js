@@ -1,4 +1,9 @@
-const { app, BrowserWindow, ipcMain, shell, session, webContents } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, session, webContents, Tray, Menu, nativeImage } = require('electron');
+
+// 这台机器上 Electron 起不了自己的沙箱（sandbox initialization failed: Operation not permitted），
+// 放在这里程序化关掉，双击启动就不用带任何参数
+app.commandLine.appendSwitch('no-sandbox');
+app.disableHardwareAcceleration();
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -8,6 +13,11 @@ const server = require('./server');
 
 const BRIDGE_DIR = bridge.BRIDGE_DIR;
 let win = null;
+let tray = null;
+
+// 打包后默认静默：随登录起来，不占 Dock、不弹窗，只留一个菜单栏图标
+// 开发时（electron .）仍显示窗口，方便调
+const SILENT = app.isPackaged || process.env.AI_DIRECT_SILENT === '1' || process.argv.includes('--silent');
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 
@@ -15,7 +25,30 @@ function log(...args) {
   try { fs.appendFileSync('/tmp/dy-app.log', `[${new Date().toISOString()}] ${args.join(' ')}\n`); } catch (e) {}
 }
 
-app.setName('豆包直连 PS');
+function showMain() {
+  if (!win) return;
+  try { win.show(); } catch (_) {}
+  try { win.focus(); } catch (_) {}
+}
+
+function makeTray() {
+  try {
+    const icon = nativeImage.createFromPath(path.join(__dirname, 'assets/trayTemplate.png'));
+    icon.setTemplateImage(true);
+    tray = new Tray(icon);
+    tray.setToolTip('AI 直联 · 后台运行中');
+    tray.on('click', () => showMain());
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '打开窗口', click: () => showMain() },
+      { label: '收起到后台', click: () => { try { win.hide(); } catch (_) {} } },
+      { type: 'separator' },
+      { label: '退出', click: () => { app.isQuitting = true; app.quit(); } },
+    ]));
+  } catch (e) { log('tray fail', e.message); }
+}
+
+app.setName('AI 直联');
+app.isQuitting = false;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -25,8 +58,16 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     bridge.ensureDir();
 
+    // 打包版注册为登录项：开机就静默起来，PS 打开时它已经在
+    if (app.isPackaged) {
+      try {
+        app.setLoginItemSettings({ openAtLogin: true, openAsHidden: true });
+        log('login item =', JSON.stringify(app.getLoginItemSettings()));
+      } catch (e) { log('login item fail', e.message); }
+    }
+
     // 给 PS 面板用的本地接口（127.0.0.1:17860）
-    server.start({ showWindow: () => { if (win) { win.show(); win.focus(); } } });
+    server.start({ showWindow: () => showMain() });
 
     session.defaultSession.setUserAgent(UA);
     try { session.fromPartition('persist:doubao').setUserAgent(UA); } catch (e) { log('ua fail', e.message); }
@@ -123,7 +164,7 @@ if (!app.requestSingleInstanceLock()) {
       height: 900,
       minWidth: 380,
       minHeight: 600,
-      title: '豆包直连 PS',
+      title: 'AI 直联',
       backgroundColor: '#141519',
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),
@@ -143,8 +184,20 @@ if (!app.requestSingleInstanceLock()) {
 
     win.setAlwaysOnTop(true, 'floating');
     win.center();
-    win.show();
-    win.focus();
+
+    // 关窗口只是收起来，不退出：后台要一直替 PS 干活
+    win.on('close', (e) => {
+      if (!app.isQuitting) { e.preventDefault(); win.hide(); }
+    });
+
+    makeTray();
+
+    if (SILENT) {
+      try { app.dock.hide(); } catch (_) {}
+    } else {
+      win.show();
+      win.focus();
+    }
 
     win.loadFile(path.join(__dirname, 'ui/index.html'));
 
@@ -154,8 +207,11 @@ if (!app.requestSingleInstanceLock()) {
     });
   }).catch(e => log('STARTUP FAIL', e && e.stack ? e.stack : String(e)));
 
-  app.on('window-all-closed', () => app.quit());
+  // 常驻后台：窗口全关也不退出
+  app.on('window-all-closed', () => {});
+
+  app.on('before-quit', () => { app.isQuitting = true; });
 
   // 点 Dock 图标把窗口叫回来
-  app.on('activate', () => { if (win) { win.show(); win.focus(); } });
+  app.on('activate', () => showMain());
 }
