@@ -14,35 +14,26 @@ body { display: flex; flex-direction: column; padding: 10px 12px 8px 12px; }
 .dot { width: 7px; height: 7px; border-radius: 4px; background-color: #8a8d94; margin-right: 6px; }
 .dot.on { background-color: #35c759; }
 .dot.off { background-color: #ff453a; }
-.status { flex: 1; color: #b9bcc4; font-size: 11px; overflow: hidden; white-space: nowrap; }
+.status { flex: 1; color: #b9bcc4; font-size: 11px; overflow: hidden; white-space: nowrap; margin-right: 2px; }
 
 .mini {
-  height: 20px; padding: 0 8px; border-radius: 5px; border-width: 0;
+  height: 22px; padding: 0 9px; border-radius: 5px; border-width: 0;
   background-color: #35373c; color: #d8dae0; font-size: 11px;
+  margin-left: 6px; flex-shrink: 0;
 }
 .mini:hover { background-color: #414349; }
 /* 后台没起来时才出现的「启动」：给点颜色，别让人找不到 */
 .mini.go {
-  margin-right: 6px; background-color: #4a6cf7; color: #ffffff; font-weight: 600;
+  background-color: #4a6cf7; color: #ffffff; font-weight: 600;
 }
 .mini.go:hover { background-color: #5b7bff; }
 .mini.go:disabled { background-color: #33363d; color: #7c7f87; }
-
-/* ---- 选区预览 ---- */
-.preview {
-  height: 132px; border-radius: 8px; background-color: #141519;
-  border: 1px solid #2c2e33; margin-bottom: 10px; overflow: hidden;
-  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
-}
-.preview img { max-width: 100%; max-height: 132px; display: none; }
-.preview img.show { display: block; }
-.empty { color: #6a6d75; font-size: 11px; text-align: center; padding: 0 14px; line-height: 1.5; }
 
 /* ---- 表单 ---- */
 .label { color: #9a9da5; font-size: 11px; margin-bottom: 5px; }
 
 textarea {
-  height: 62px; border-radius: 8px; border: 1px solid #2c2e33; background-color: #141519;
+  height: 96px; border-radius: 8px; border: 1px solid #2c2e33; background-color: #141519;
   color: #e6e7ea; padding: 8px; font-size: 12px; margin-bottom: 10px;
   font-family: -apple-system, "PingFang SC", sans-serif;
 }
@@ -67,7 +58,11 @@ select {
 .fill.done { width: 100%; background-color: #35c759; opacity: 1; }
 .fill.fail { width: 100%; background-color: #ff453a; opacity: 1; }
 
-.step { color: #9a9da5; font-size: 11px; height: 16px; overflow: hidden; white-space: nowrap; }
+.step {
+  color: #9a9da5; font-size: 11px; line-height: 1.45;
+  min-height: 16px; max-height: 52px; overflow-y: auto;
+  white-space: pre-wrap; word-break: break-all;
+}
 
 /* ---- 底部 ---- */
 .foot { display: flex; align-items: center; margin-top: auto; padding-top: 10px; border-top: 1px solid #2a2c31; }

@@ -1,8 +1,12 @@
-// 豆包直连 · PS 面板
+// AI 直联 · PS 面板
 // 面板只负责「发指令 + 看进度」，真正的选区导出、豆包操作、贴回蒙版都在后台的 App 里做
 const BASE = 'http://127.0.0.1:17860';
-// 随 PS 启动：插件被 PS 加载时就检查后台，不在就拉起来
-const APP_PATH = '/Users/xiaominr/Applications/AI直联.app';
+
+// 后台 App 的可能位置：先试纯 ASCII 路径（UXP 的 openPath 对中文路径不一定稳），再试中文路径
+const APP_CANDIDATES = [
+  '/Users/xiaominr/Applications/AIDirect.app',
+  '/Applications/AIDirect.app',
+];
 let lastLaunchTry = 0;
 
 const el = (id) => document.getElementById(id);
@@ -80,7 +84,7 @@ async function ensureBackend() {
   await doLaunch(false);
 }
 
-// 手动点「启动」走这里：不节流，点了就等
+// 手动点「启动」：不节流，点了就等
 async function launchBackend() {
   const btn = el('btnLaunch');
   if (btn.disabled) return;
@@ -91,31 +95,53 @@ async function launchBackend() {
   btn.disabled = false;
 }
 
+// 逐条尝试所有可行的拉起方式，失败时把每一步的真实报错留在界面上
 async function doLaunch(manual) {
   lastLaunchTry = Date.now();
-  if (manual) setStep('正在启动后台，第一次可能要几秒…');
+  if (manual) setStep('正在启动后台…');
 
-  let launched = false;
+  let shell = null;
+  let launchErr = '';
   try {
-    const shell = require('uxp').shell;
-    try {
-      await shell.openPath(APP_PATH);
-      launched = true;
-    } catch (e1) {
-      try {
-        await shell.openExternal('file://' + encodeURI(APP_PATH));
-        launched = true;
-      } catch (e2) {}
-    }
-  } catch (e3) {}
-
-  if (!launched) {
-    setStep('没权限拉起后台，请手动打开「应用程序 > AI直联」');
+    shell = require('uxp').shell;
+  } catch (e) {
+    setStep('这个面板拿不到系统接口：' + errText(e));
     return;
   }
 
-  // 起来后立刻追一轮，连上就停，不用等下一次定时 ping
-  // 注意：启动全程静默，不主动弹窗 —— 想看就点右下角「显示后台窗口」
+  let launched = false;
+  const tried = [];
+
+  // ① openPath：最正规的方式，需要 manifest 里的 launchProcess 权限
+  for (const p of APP_CANDIDATES) {
+    if (launched) break;
+    try {
+      await shell.openPath(p);
+      launched = true;
+    } catch (e) {
+      tried.push('openPath ' + p.split('/').pop() + ' → ' + errText(e));
+    }
+  }
+
+  // ② openExternal：退路，需要 file scheme 权限
+  if (!launched) {
+    for (const p of APP_CANDIDATES) {
+      if (launched) break;
+      try {
+        await shell.openExternal('file://' + encodeURI(p));
+        launched = true;
+      } catch (e) {
+        tried.push('openExternal → ' + errText(e));
+      }
+    }
+  }
+
+  if (!launched) {
+    setStep('启动失败：' + tried.join('；'));
+    return;
+  }
+
+  // 起来后追一轮，连上就停。启动全程静默，不主动弹窗
   let tries = 0;
   clearTimeout(launchTimer);
   const chase = async () => {
@@ -123,27 +149,18 @@ async function doLaunch(manual) {
     const r = await ping();
     if (r) {
       if (r.doubaoReady) setStep('后台已连接，可以执行了');
-      else setStep('后台已连接 · 豆包没登录，点右下角「显示后台窗口」');
+      else setStep('后台已连接 · 豆包没登录，点顶部「豆包」登录');
       return;
     }
     if (tries < 40) launchTimer = setTimeout(chase, 1000);
-    else setStep('还是连不上：从菜单栏原子图标退出后，再点一次「启动」');
+    else setStep('发出了启动请求但连不上：从应用程序里手动打开一次「AI直联」，之后点 Dock 图标即可');
   };
   launchTimer = setTimeout(chase, 900);
 }
 
-// ---------- 缩略图 ----------
-async function showThumb(path) {
-  if (!path) return;
-  try {
-    const r = await get('/img?path=' + encodeURIComponent(path));
-    if (r.ok && r.dataUri) {
-      const img = el('thumb');
-      img.src = r.dataUri;
-      img.className = 'show';
-      el('emptyTip').style.display = 'none';
-    }
-  } catch (e) {}
+function errText(e) {
+  if (!e) return '未知错误';
+  return String(e.message || e.error || e).slice(0, 120);
 }
 
 // ---------- 执行 ----------
@@ -151,7 +168,7 @@ async function run() {
   if (busy) return;
   const prompt = el('prompt').value.trim();
   if (!prompt) {
-    setStep('先写一句要豆包怎么改');
+    setStep('先写一句描述词');
     return;
   }
 
@@ -165,7 +182,7 @@ async function run() {
     return;
   }
   if (!st.doubaoReady) {
-    // 这是唯一会主动弹窗的时机：用户真的要干活了，才把窗口亮出来让他登录
+    // 唯一会主动弹窗的时机：真要干活了，才把窗口亮出来让他登录
     setStep('豆包还没登录，正在打开窗口…');
     try { await post('/show', {}); } catch (e) {}
     return;
@@ -215,7 +232,6 @@ async function tick() {
     const b = r.bounds ? '贴回位置 ' + r.bounds.join(',') : '';
     const m = r.hasMask === 1 ? '已加蒙版' : '';
     setStep(['完成', b, m].filter(Boolean).join(' · '));
-    if (r.selPng) showThumb(r.selPng);
     setRunning(false);
   } else {
     fail(s.error || '执行失败');
@@ -229,13 +245,13 @@ function fail(msg) {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
 
-// ---------- 后台窗口 ----------
+// ---------- 豆包窗口 ----------
 async function showBackend() {
   try {
-    await post('/show', {});
-    setStep('后台窗口已叫出来');
+    const r = await post('/show', {});
+    setStep('豆包窗口已打开');
   } catch (e) {
-    // 连不上就先当作没启动，直接帮用户拉起来
+    // 连不上说明后台没起来，直接帮他拉
     await doLaunch(true);
   }
 }

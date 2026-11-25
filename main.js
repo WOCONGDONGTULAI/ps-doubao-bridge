@@ -15,9 +15,17 @@ const BRIDGE_DIR = bridge.BRIDGE_DIR;
 let win = null;
 let tray = null;
 
-// 打包后默认静默：随登录起来，不占 Dock、不弹窗，只留一个菜单栏图标
-// 开发时（electron .）仍显示窗口，方便调
-const SILENT = app.isPackaged || process.env.AI_DIRECT_SILENT === '1' || process.argv.includes('--silent');
+// 只允许一个实例：面板点「启动」可能重复拉起，两份同时跑会抢同一个端口和登录态
+if (!app.requestSingleInstanceLock()) {
+  // 已经有实例在跑，交给它去响应（它会被 second-instance 唤起）
+  process.exit(0);
+}
+app.on('second-instance', () => { showMain(); });
+
+// 默认静默：不弹窗、不抢焦点，只留 Dock + 菜单栏图标。
+// app.isPackaged 在这种「Electron 底座 + Resources/app」的手工打包结构里并不为真，
+// 所以不用它判断，改成「除非显式带 --show，一律静默」
+const SILENT = !process.argv.includes('--show');
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 
@@ -61,8 +69,11 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     bridge.ensureDir();
 
-    // 打包版注册为登录项：开机就静默起来，PS 打开时它已经在
-    if (app.isPackaged) {
+    log('boot', 'isPackaged=' + app.isPackaged, 'SILENT=' + SILENT, 'exec=' + process.execPath);
+
+    // 注册为登录项：开机就静默起来，PS 打开时它已经在
+    // 用 execPath 是否在 .app 包里判断，不依赖 isPackaged
+    if (process.execPath.indexOf('.app/Contents/MacOS/') >= 0) {
       try {
         app.setLoginItemSettings({ openAtLogin: true, openAsHidden: true });
         log('login item =', JSON.stringify(app.getLoginItemSettings()));

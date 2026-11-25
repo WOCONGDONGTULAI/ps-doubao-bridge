@@ -9,15 +9,11 @@
     <div class="dot" id="dot"></div>
     <div class="status" id="status">正在连接后台…</div>
     <button class="mini go" id="btnLaunch">启动</button>
+    <button class="mini" id="btnShow">豆包</button>
     <button class="mini" id="btnPing">自检</button>
   </div>
 
-  <div class="preview" id="preview">
-    <div class="empty" id="emptyTip">在 PS 里用矩形选框框住要改的地方</div>
-    <img id="thumb" />
-  </div>
-
-  <div class="label">要豆包怎么改</div>
+  <div class="label">请写入描述词</div>
   <textarea id="prompt" placeholder="例如：把这块换成老木头纹理，保留原来的光影"></textarea>
 
   <div class="label">贴回后</div>
@@ -33,8 +29,7 @@
   <div class="step" id="step">等待指令</div>
 
   <div class="foot">
-    <span id="footHint">选区 → 写一句 → 执行</span>
-    <a id="btnShow" class="link">显示后台窗口</a>
+    <span id="footHint">矩形选框 → 写描述 → 执行</span>
   </div>
 
   <script src="main.js"></script>
