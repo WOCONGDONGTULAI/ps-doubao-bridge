@@ -121,8 +121,9 @@ function handler(req, res) {
   }
 
   if (url.pathname === '/show') {
-    try { showWin(); } catch (_) {}
-    return send(res, 200, { ok: true });
+    let visible = null;
+    try { visible = showWin(); } catch (_) {}
+    return send(res, 200, { ok: true, visible: visible });
   }
 
   // 面板要显示的选区/结果缩略图，转成 data URI 直接给 img

@@ -26,9 +26,12 @@ function log(...args) {
 }
 
 function showMain() {
-  if (!win) return;
+  if (!win) return false;
   try { win.show(); } catch (_) {}
+  // 静默启动时 Dock 是隐藏的，这里顺手恢复一下，窗口才拿得到焦点
+  try { app.dock.show(); } catch (_) {}
   try { win.focus(); } catch (_) {}
+  try { return win.isVisible(); } catch (_) { return false; }
 }
 
 function makeTray() {
@@ -187,7 +190,12 @@ if (!app.requestSingleInstanceLock()) {
 
     // 关窗口只是收起来，不退出：后台要一直替 PS 干活
     win.on('close', (e) => {
-      if (!app.isQuitting) { e.preventDefault(); win.hide(); }
+      if (!app.isQuitting) {
+        e.preventDefault();
+        win.hide();
+        // 静默模式收回窗口时把 Dock 图标也收掉，回到纯菜单栏状态
+        if (SILENT) { try { app.dock.hide(); } catch (_) {} }
+      }
     });
 
     makeTray();

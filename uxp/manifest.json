@@ -16,7 +16,7 @@
       "type": "panel",
       "id": "doubaoPanel",
       "label": {
-        "default": "豆包直连"
+        "default": "AI 直联"
       },
       "minimumSize": {
         "width": 260,

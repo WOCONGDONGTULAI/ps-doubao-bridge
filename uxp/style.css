@@ -21,6 +21,12 @@ body { display: flex; flex-direction: column; padding: 10px 12px 8px 12px; }
   background-color: #35373c; color: #d8dae0; font-size: 11px;
 }
 .mini:hover { background-color: #414349; }
+/* 后台没起来时才出现的「启动」：给点颜色，别让人找不到 */
+.mini.go {
+  margin-right: 6px; background-color: #4a6cf7; color: #ffffff; font-weight: 600;
+}
+.mini.go:hover { background-color: #5b7bff; }
+.mini.go:disabled { background-color: #33363d; color: #7c7f87; }
 
 /* ---- 选区预览 ---- */
 .preview {

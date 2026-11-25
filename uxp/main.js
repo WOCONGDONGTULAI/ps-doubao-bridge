@@ -10,6 +10,7 @@ const el = (id) => document.getElementById(id);
 let busy = false;
 let pollTimer = null;
 let pingTimer = null;
+let launchTimer = null;
 
 function setDot(kind) {
   const d = el('dot');
@@ -52,29 +53,96 @@ async function ping() {
   try {
     const r = await get('/ping');
     setDot('on');
+    setLaunchVisible(false);
     if (r.busy) el('status').textContent = '已连接 · 正在执行';
     else if (r.doubaoReady) el('status').textContent = '已连接 · 豆包就绪';
-    else el('status').textContent = '已连接 · 豆包页面没开';
-    return true;
+    else el('status').textContent = '已连接 · 请登录豆包';
+    return r;
   } catch (e) {
     setDot('off');
-    el('status').textContent = '后台没起，正在拉起…';
+    el('status').textContent = '后台没启动';
+    setLaunchVisible(true);
     ensureBackend();
     return false;
   }
 }
 
-// 把后台 App 拉起来（1 分钟内只尝试一次，失败也不刷屏）
+// 「启动」按钮只在后台没起来时出现
+function setLaunchVisible(on) {
+  const b = el('btnLaunch');
+  if (!b) return;
+  b.style.display = on ? 'inline-block' : 'none';
+}
+
+// 自动拉起（1 分钟内只尝试一次，失败也不刷屏）
 async function ensureBackend() {
   if (Date.now() - lastLaunchTry < 60000) return;
+  await doLaunch(false);
+}
+
+// 手动点「启动」走这里：不节流，点了就等
+async function launchBackend() {
+  const btn = el('btnLaunch');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = '启动中';
+  await doLaunch(true);
+  btn.textContent = '启动';
+  btn.disabled = false;
+}
+
+async function doLaunch(manual) {
   lastLaunchTry = Date.now();
+  if (manual) setStep('正在启动后台，第一次可能要几秒…');
+
+  let launched = false;
   try {
-    const uxp = require('uxp');
-    await uxp.shell.openPath(APP_PATH);
-    setStep('后台启动中，几秒后自动连上…');
-  } catch (err) {
-    setStep('没能自动启动，请手动打开「应用程序 > AI直联」');
+    const shell = require('uxp').shell;
+    try {
+      await shell.openPath(APP_PATH);
+      launched = true;
+    } catch (e1) {
+      try {
+        await shell.openExternal('file://' + encodeURI(APP_PATH));
+        launched = true;
+      } catch (e2) {}
+    }
+  } catch (e3) {}
+
+  if (!launched) {
+    setStep('没权限拉起后台，请手动打开「应用程序 > AI直联」');
+    return;
   }
+
+  // 起来后立刻追一轮，连上就停，不用等下一次定时 ping
+  let tries = 0;
+  const t0 = Date.now();
+  clearTimeout(launchTimer);
+  const chase = async () => {
+    tries += 1;
+    const r = await ping();
+    if (r) {
+      if (!manual || r.doubaoReady) {
+        setStep('后台已连接，可以执行了');
+        return;
+      }
+      // 豆包页面还在加载，先别当成「没登录」；给它十几秒，仍不就绪才亮窗口
+      if (Date.now() - t0 < 12000) {
+        launchTimer = setTimeout(chase, 1200);
+        return;
+      }
+      try {
+        await post('/show', {});
+        setStep('后台已连接 · 在弹出的窗口里登录豆包');
+      } catch (e) {
+        setStep('后台已连接，可以执行了');
+      }
+      return;
+    }
+    if (tries < 40) launchTimer = setTimeout(chase, 1000);
+    else setStep('还是连不上：从菜单栏原子图标退出后，再点一次「启动」');
+  };
+  launchTimer = setTimeout(chase, 900);
 }
 
 // ---------- 缩略图 ----------
@@ -164,7 +232,8 @@ async function showBackend() {
     await post('/show', {});
     setStep('后台窗口已叫出来');
   } catch (e) {
-    setStep('后台没开：先从「豆包直连 PS」启动一次');
+    // 连不上就先当作没启动，直接帮用户拉起来
+    await doLaunch(true);
   }
 }
 
@@ -172,7 +241,9 @@ async function showBackend() {
 function init() {
   el('btnRun').addEventListener('click', run);
   el('btnPing').addEventListener('click', async () => { await ping(); });
+  el('btnLaunch').addEventListener('click', launchBackend);
   el('btnShow').addEventListener('click', showBackend);
+  setLaunchVisible(false);
 
   el('maskMode').addEventListener('change', () => {
     try { localStorage.setItem('doubaoMaskMode', el('maskMode').value); } catch (e) {}
