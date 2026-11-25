@@ -290,8 +290,9 @@ const FOLD_KEY = 'aiFoldCompact';
 
 function setCompact(on, save) {
   document.body.className = on ? 'compact' : '';
-  el('btnFold').textContent = on ? '展开' : '收起';
-  el('btnFold').title = on ? '展开面板' : '收起面板';
+  el('btnFold').textContent = on ? '还原面板' : '浮动按钮';
+  el('btnFold').title = on ? '展开回完整面板' : '把面板收成窄条，方便浮在画布角落';
+  el('btnFold').className = 'fold' + (on ? ' on' : '');
 
   // 除了上面的 class，再直接控一遍 display ——
   // UXP 对 `body.compact .label` 这类后代选择器支持得没那么稳，
@@ -347,6 +348,10 @@ function init() {
 
   ping();
   pingTimer = setInterval(() => { if (!busy) ping(); }, 6000);
+
+  // 面板一加载就报个到：后台日志里能看到「panel v16」，据此判断 PS 到底加载了哪一版。
+  // 排查「改了面板却没生效」时，这一行能省掉很多猜。
+  fetch(BASE + '/hi?v=17').catch(() => {});
 }
 
 init();

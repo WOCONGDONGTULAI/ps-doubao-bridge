@@ -29,11 +29,24 @@ body { display: flex; flex-direction: column; padding: 10px 12px 8px 12px; }
 .mini.go:hover { background-color: #5b7bff; }
 .mini.go:disabled { background-color: #33363d; color: #7c7f87; }
 
-/* 收起/展开：面板浮在画布角落时，收成一条只留「写描述 + 执行」的窄条。
-   用中文而不是 ⌃ / ⌄ 这种符号：UXP 的字体不一定认这些字形，会渲染成一片空白，
-   看起来就像按钮被删了。 */
-.mini.chev { padding: 0 8px; color: #b9bcc4; }
-.mini.chev:hover { color: #e6e7ea; }
+/* 「浮动按钮」：单独占一整行，不做成状态条里的小按钮。
+   原因：面板宽度就那么点，状态条里塞第 4 个按钮会被状态文字挤到看不见；
+   而且 UXP 字体不认 ⌃ / ⌄ 这类符号，渲染成空白就像按钮被删了。 */
+.toolrow { display: flex; margin-bottom: 8px; flex-shrink: 0; }
+.fold {
+  flex: 1;
+  height: 24px;
+  border-width: 0;
+  border-radius: 5px;
+  background-color: #2a2c31;
+  color: #c9ccd3;
+  font-size: 11px;
+  letter-spacing: 0.5px;
+}
+.fold:hover { background-color: #34363c; color: #e6e7ea; }
+.fold.on { background-color: #4a6cf7; color: #ffffff; }
+body.compact .toolrow { margin-bottom: 6px; }
+body.compact .fold { height: 22px; }
 
 body.compact #btnShow,
 body.compact #btnPing,
