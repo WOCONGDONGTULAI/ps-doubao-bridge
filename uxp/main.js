@@ -40,6 +40,14 @@ function setRunning(on) {
   const b = el('btnRun');
   b.textContent = on ? '执行中…' : '执行';
   b.disabled = on;
+  // 描述框全程保持可编辑：执行完要能接着改一句话再跑，不能变成死框。
+  // UXP 里任务结束后焦点常留在别处（后台窗口抢走了），所以主动夺回来
+  const t = el('prompt');
+  if (t) {
+    t.disabled = false;
+    t.readOnly = false;
+    if (!on) setTimeout(() => { try { t.focus(); } catch (e) {} }, 150);
+  }
 }
 
 async function get(path) {
@@ -460,6 +468,20 @@ function init() {
     if (saved) el('maskMode').value = saved;
   } catch (e) {}
 
+  // 诊断：查「描述框打不进字」到底是按键没到、还是到了但值没变。
+  // 排查完这段可以直接删，不影响功能
+  let lastLog = 0;
+  const diag = (m) => {
+    const now = Date.now();
+    if (now - lastLog < 250) return;
+    lastLog = now;
+    try { fetch(BASE + '/log?m=' + encodeURIComponent(m)).catch(() => {}); } catch (e) {}
+  };
+  el('prompt').addEventListener('focus', () => diag('prompt focus'));
+  el('prompt').addEventListener('blur', () => diag('prompt blur'));
+  el('prompt').addEventListener('keydown', (e) => diag('prompt key=' + e.key));
+  el('prompt').addEventListener('input', () => diag('prompt input len=' + el('prompt').value.length));
+
   // 回车直接执行（Shift+回车换行）
   el('prompt').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -473,7 +495,7 @@ function init() {
 
   // 面板一加载就报个到：后台日志里能看到「panel v16」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=19').catch(() => {});
+  fetch(BASE + '/hi?v=20').catch(() => {});
 }
 
 init();

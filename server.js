@@ -127,6 +127,12 @@ function handler(req, res) {
     return res.end();
   }
 
+  // 面板侧诊断上报：只在面板里用得到，用来查「文本框打了字却进不去」这类问题
+  if (url.pathname === '/log') {
+    try { fs.appendFileSync('/tmp/dy-app.log', `[${new Date().toISOString()}] [panel] ${url.searchParams.get('m')}\n`); } catch (e) {}
+    return send(res, 200, { ok: true });
+  }
+
   if (url.pathname === '/hi') {
     // 面板加载时报到，用来确认 Photoshop 加载的是哪一版插件代码
     try { fs.appendFileSync('/tmp/dy-app.log', `[${new Date().toISOString()}] [panel] loaded v=${url.searchParams.get('v')}\n`); } catch (e) {}
