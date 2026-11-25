@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>豆包直连 PS</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="topbar">
+    <div id="status">正在启动…</div>
+    <button id="btnPing" class="mini">自检</button>
+  </div>
+
+  <webview id="db" src="https://www.doubao.com/chat/" partition="persist:doubao" allowpopups></webview>
+
+  <div id="panel">
+    <div id="row1">
+      <input id="prompt" type="text" placeholder="描述你要怎么改（例如：把这块换成木质纹理）" />
+      <button id="btnRun">执行</button>
+    </div>
+    <div id="row2">
+      <label for="maskMode">贴回后</label>
+      <select id="maskMode">
+        <option value="clip">加蒙版 · 只保留选区内</option>
+        <option value="reveal">加蒙版 · 显示全部</option>
+        <option value="none">不加蒙版</option>
+      </select>
+    </div>
+  </div>
+  <div id="hint">PS 里用矩形选框框住要改的地方 → 上面写一句话 → 执行</div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>

@@ -1,0 +1,107 @@
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #141519;
+  color: #e6e8ee;
+  font: 13px/1.5 -apple-system, "PingFang SC", sans-serif;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#topbar {
+  flex: 0 0 38px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  background: #1c1e24;
+  border-bottom: 1px solid #2a2d35;
+}
+
+#status {
+  font-size: 12px;
+  color: #9aa0ac;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#status.ok { color: #5dc9a0; }
+#status.err { color: #e2726e; }
+
+button {
+  background: #2f6df6;
+  color: #fff;
+  border: 0;
+  border-radius: 7px;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 7px 14px;
+}
+button:hover { background: #3f7bff; }
+button:disabled { background: #33363f; color: #6b7280; cursor: default; }
+button.mini { background: #2a2d35; color: #b8bec9; font-size: 12px; padding: 4px 10px; }
+button.mini:hover { background: #343843; }
+
+webview {
+  flex: 1 1 auto;
+  width: 100%;
+  border: 0;
+  background: #fff;
+}
+
+#panel {
+  flex: 0 0 78px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  justify-content: center;
+  padding: 0 10px;
+  background: #1c1e24;
+  border-top: 1px solid #2a2d35;
+}
+
+#row1 { display: flex; gap: 8px; align-items: center; }
+#row2 { display: flex; gap: 8px; align-items: center; padding-left: 2px; }
+#row2 label { font-size: 11px; color: #6b7280; }
+
+#maskMode {
+  flex: 1;
+  height: 26px;
+  background: #12141a;
+  border: 1px solid #2f333d;
+  border-radius: 6px;
+  color: #b8bec9;
+  font: inherit;
+  font-size: 12px;
+  padding: 0 6px;
+  outline: none;
+  cursor: pointer;
+}
+#maskMode:focus { border-color: #3f7bff; }
+
+#prompt {
+  flex: 1;
+  height: 34px;
+  background: #12141a;
+  border: 1px solid #2f333d;
+  border-radius: 8px;
+  color: #e6e8ee;
+  font: inherit;
+  padding: 0 10px;
+  outline: none;
+}
+#prompt:focus { border-color: #3f7bff; }
+#prompt::placeholder { color: #5f6673; }
+
+#hint {
+  flex: 0 0 24px;
+  font-size: 11px;
+  color: #5f6673;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #1c1e24;
+}

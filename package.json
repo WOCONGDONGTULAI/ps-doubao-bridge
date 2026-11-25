@@ -1,0 +1,12 @@
+{
+  "name": "doubao-ps-bridge",
+  "version": "0.1.0",
+  "description": "豆包网页版嵌进独立窗口，选中区域用一句话改完直接贴回 PS 新图层",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {
+    "electron": "^43.8.13"
+  }
+}

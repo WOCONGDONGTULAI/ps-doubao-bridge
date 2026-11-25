@@ -1,0 +1,228 @@
+// 豆包直连 PS · Photoshop 侧核心脚本
+// 由主进程通过 open -a 调用（bridge.js 生成 wrap.jsx），结果写入 outDir/<taskId>.json
+// ExtendScript 是 ES3：不能用 let/const/箭头函数/JSON
+
+function dayuEsc(s) {
+    return String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r/g, '').replace(/\n/g, '\\n');
+}
+
+function dayuW(path, text) {
+    var f = new File(path);
+    f.encoding = 'UTF-8';
+    f.open('w');
+    f.write(text);
+    f.close();
+}
+
+function dayuR(path) {
+    var f = new File(path);
+    if (!f.exists) return '';
+    f.encoding = 'UTF-8';
+    f.open('r');
+    var s = f.read();
+    f.close();
+    return s;
+}
+
+// ---------------- 图层蒙版 ----------------
+// 用 ActionManager 建蒙版：等价于菜单「图层 > 图层蒙版 > 显示选区 / 显示全部」
+// 建完之后 PS 会自动把蒙版设为编辑目标，用户可以直接用画笔修
+// 注意：key 必须是 "Nw  "（新建），写成 "null" 会报「命令建立当前不可用」
+function dayuAddMask(revealAll) {
+    var d = new ActionDescriptor();
+    d.putClass(charIDToTypeID('Nw  '), charIDToTypeID('Chnl'));
+    var r = new ActionReference();
+    r.putEnumerated(charIDToTypeID('Chnl'), charIDToTypeID('Chnl'), charIDToTypeID('Msk '));
+    d.putReference(charIDToTypeID('At  '), r);
+    d.putEnumerated(
+        charIDToTypeID('Usng'),
+        charIDToTypeID('UsrM'),
+        revealAll ? charIDToTypeID('RvlA') : charIDToTypeID('RvlS')
+    );
+    executeAction(charIDToTypeID('Mk  '), d, DialogModes.NO);
+}
+
+// 当前图层有没有像素蒙版：1 有 / 0 没有 / -1 查不到
+function dayuHasMask() {
+    try {
+        var ref = new ActionReference();
+        ref.putEnumerated(charIDToTypeID('Lyr '), charIDToTypeID('Ordn'), charIDToTypeID('Trgt'));
+        var d = executeActionGet(ref);
+        var key = stringIDToTypeID('hasUserMask');
+        if (d.hasKey(key)) return d.getBoolean(key) ? 1 : 0;
+        return -1;
+    } catch (e) {
+        return -1;
+    }
+}
+
+// mode: 'none' 不加 / 'reveal' 显示全部 / 'clip' 只保留选区内
+// 返回实际生效的模式
+function dayuMaskStep(doc, mode, selStr) {
+    var m = String(mode || 'none');
+    if (m === 'none') return 'none';
+
+    var ml = 0, mt = 0, mr = 0, mb = 0, ok = 0;
+    if (m === 'clip' && selStr && String(selStr).length > 3) {
+        var sa = String(selStr).split(',');
+        ml = parseFloat(sa[0]); mt = parseFloat(sa[1]);
+        mr = parseFloat(sa[2]); mb = parseFloat(sa[3]);
+        if (mr - ml > 1 && mb - mt > 1) ok = 1;
+    }
+
+    if (m === 'clip' && ok) {
+        // 反锯齿关掉，羽化 0，保证蒙版边缘和原选区严格一致
+        doc.selection.select([[ml, mt], [mr, mt], [mr, mb], [ml, mb]], SelectionType.REPLACE, 0, false);
+        dayuAddMask();
+        doc.selection.deselect();
+        return 'clip';
+    }
+
+    // 没有有效选区时退化成「显示全部」，避免白干
+    try { doc.selection.deselect(); } catch (eD) {}
+    dayuAddMask(true);
+    return 'reveal';
+}
+
+// ---------------- 导出选区 ----------------
+function dayuExport(taskId, outDir) {
+    var out = '';
+    var ok = 0;
+    var err = '';
+    var oldUnits = app.preferences.rulerUnits;
+    var oldDialogs = app.displayDialogs;
+    var dup = null;
+    try {
+        app.preferences.rulerUnits = Units.PIXELS;
+        app.displayDialogs = DialogModes.NO;
+        if (app.documents.length < 1) throw new Error('Photoshop 里没有打开的文档');
+
+        var doc = app.activeDocument;
+        var docW = Math.round(doc.width.value);
+        var docH = Math.round(doc.height.value);
+
+        var l = 0, t = 0, r = docW, b = docH, hasSel = 0;
+        try {
+            var sb = doc.selection.bounds;
+            var sl = sb[0].value, st = sb[1].value, sr = sb[2].value, sbb = sb[3].value;
+            if (sr - sl >= 2 && sbb - st >= 2) {
+                l = Math.round(sl); t = Math.round(st);
+                r = Math.round(sr); b = Math.round(sbb);
+                hasSel = 1;
+            }
+        } catch (eSel) { hasSel = 0; }
+
+        var w = r - l, h = b - t;
+        if (w < 2 || h < 2) throw new Error('选区太小');
+
+        // 摊成正方形：豆包倾向于把上传图压成方图，先摊方避免回填时脸被拉宽
+        var side = Math.max(w, h);
+        if (side > docW) side = docW;
+        if (side > docH) side = docH;
+        var cx = (l + r) / 2, cy = (t + b) / 2;
+        var L2 = Math.round(cx - side / 2);
+        var T2 = Math.round(cy - side / 2);
+        if (L2 < 0) L2 = 0;
+        if (T2 < 0) T2 = 0;
+        if (L2 + side > docW) L2 = docW - side;
+        if (T2 + side > docH) T2 = docH - side;
+
+        dup = doc.duplicate('dayu_dup_' + taskId);
+        dup.selection.select([[L2, T2], [L2 + side, T2], [L2 + side, T2 + side], [L2, T2 + side]]);
+        dup.crop([L2, T2, L2 + side, T2 + side]);
+
+        var pngPath = outDir + '/sel_' + taskId + '.png';
+        dup.saveAs(new File(pngPath), new PNGSaveOptions(), true, Extension.LOWERCASE);
+        dup.close(SaveOptions.DONOTSAVECHANGES);
+        dup = null;
+        app.activeDocument = doc;
+
+        out = '{' +
+            '"ok":1,' +
+            '"png":"' + dayuEsc(pngPath) + '",' +
+            '"sel":[' + l + ',' + t + ',' + r + ',' + b + '],' +
+            '"square":[' + L2 + ',' + T2 + ',' + side + '],' +
+            '"doc":[' + docW + ',' + docH + '],' +
+            '"hasSel":' + hasSel +
+            '}';
+        ok = 1;
+    } catch (e) {
+        err = e.message + ' @line ' + e.line;
+        if (dup) { try { dup.close(SaveOptions.DONOTSAVECHANGES); } catch (e2) {} }
+    }
+    try { app.preferences.rulerUnits = oldUnits; } catch (e3) {}
+    try { app.displayDialogs = oldDialogs; } catch (e4) {}
+    if (!ok) out = '{"ok":0,"error":"' + dayuEsc(err) + '"}';
+    dayuW(outDir + '/' + taskId + '.json', out);
+}
+
+// ---------------- 回填生成图 ----------------
+// square: "L,T,side"   sel: "l,t,r,b"   maskMode: none|reveal|clip
+function dayuPlace(taskId, outDir, imgPath, squareStr, selStr, maskMode) {
+    var out = '{"ok":0,"error":"unknown"}';
+    var oldUnits = app.preferences.rulerUnits;
+    var oldDialogs = app.displayDialogs;
+    var srcDoc = null;
+    try {
+        app.preferences.rulerUnits = Units.PIXELS;
+        app.displayDialogs = DialogModes.NO;
+
+        var tf = new File(imgPath);
+        if (!tf.exists) throw new Error('生成图不存在: ' + imgPath);
+        if (app.documents.length < 1) throw new Error('没有目标文档');
+
+        var doc = app.activeDocument;
+        var sq = String(squareStr).split(',');
+        var L2 = parseFloat(sq[0]), T2 = parseFloat(sq[1]), side = parseFloat(sq[2]);
+        if (!(side > 0)) throw new Error('目标尺寸无效');
+
+        srcDoc = app.open(tf);
+        srcDoc.activeLayer.duplicate(doc, ElementPlacement.PLACEATBEGINNING);
+        try { srcDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (eC) {}
+        srcDoc = null;
+        app.activeDocument = doc;
+
+        var lay = doc.activeLayer;
+        lay.name = '豆包AI_' + taskId;
+
+        var b = lay.bounds;
+        var cw = b[2].value - b[0].value;
+        var ch = b[3].value - b[1].value;
+        if (!(cw > 0 && ch > 0)) throw new Error('图层尺寸异常');
+
+        if (Math.abs(cw - side) > 0.5 || Math.abs(ch - side) > 0.5) {
+            lay.resize((side / cw) * 100, (side / ch) * 100, AnchorPosition.TOPLEFT);
+        }
+        b = lay.bounds;
+        lay.translate(L2 - b[0].value, T2 - b[1].value);
+
+        // 导入完成后的固定一步：加图层蒙版
+        var applied = 'none';
+        var hasMask = -1;
+        try {
+            app.activeDocument = doc;
+            doc.activeLayer = lay;
+            applied = dayuMaskStep(doc, maskMode, selStr);
+            hasMask = dayuHasMask();
+        } catch (eM) {
+            applied = 'error:' + eM.message;
+        }
+
+        b = lay.bounds;
+        out = '{"ok":1,"bounds":[' + Math.round(b[0].value) + ',' + Math.round(b[1].value) +
+              ',' + Math.round(b[2].value) + ',' + Math.round(b[3].value) + '],' +
+              '"mask":"' + dayuEsc(applied) + '","hasMask":' + hasMask + '}';
+    } catch (e) {
+        out = '{"ok":0,"error":"' + dayuEsc(e.message) + '"}';
+        if (srcDoc) { try { srcDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (e2) {} }
+    }
+    try { app.preferences.rulerUnits = oldUnits; } catch (e5) {}
+    try { app.displayDialogs = oldDialogs; } catch (e6) {}
+    dayuW(outDir + '/' + taskId + '.json', out);
+}
+
+// ---------------- 连接自检 ----------------
+function dayuPing(taskId, outDir) {
+    var s = '{"ok":1,"version":"' + dayuEsc(app.version) + '","docs":' + app.documents.length + '}';
+    dayuW(outDir + '/' + taskId + '.json', s);
+}
