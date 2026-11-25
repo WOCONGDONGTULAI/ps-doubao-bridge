@@ -280,13 +280,36 @@ async function showBackend() {
   }
 }
 
+// ---------- 收起 / 展开 ----------
+// 面板被拖成浮动窗口、缩到画布角落时，收成只有「写描述 + 执行」的窄条。
+// 注意：浮动/停靠和关闭按钮是 Photoshop 自己的面板行为，插件改不了它，
+// 这里只控制面板内部的内容多少。
+const FOLD_KEY = 'aiFoldCompact';
+
+function setCompact(on, save) {
+  document.body.className = on ? 'compact' : '';
+  el('btnFold').textContent = on ? '⌄' : '⌃';
+  el('btnFold').title = on ? '展开' : '收起';
+  if (save) {
+    try { localStorage.setItem(FOLD_KEY, on ? '1' : '0'); } catch (e) {}
+  }
+}
+
 // ---------- 初始化 ----------
 function init() {
   el('btnRun').addEventListener('click', run);
   el('btnPing').addEventListener('click', async () => { await ping(); });
   el('btnLaunch').addEventListener('click', launchBackend);
   el('btnShow').addEventListener('click', showBackend);
+  el('btnFold').addEventListener('click', () => {
+    setCompact(document.body.className !== 'compact', true);
+  });
   setLaunchVisible(false);
+
+  // 记住上次是收起还是展开
+  try {
+    if (localStorage.getItem(FOLD_KEY) === '1') setCompact(true, false);
+  } catch (e) {}
 
   el('maskMode').addEventListener('change', () => {
     try { localStorage.setItem('doubaoMaskMode', el('maskMode').value); } catch (e) {}

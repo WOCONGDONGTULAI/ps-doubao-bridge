@@ -146,6 +146,29 @@ reload 插件不够，改动的权限声明不会生效，表现为「代码改�
 **18. `.command` 脚本想当兜底，结果是死路**
 试过让面板去 `open` 一个 `StartAIDirect.command`（里面就一句 `open AIDirect.app`），想让终端代劳。实际会撞上两种拒绝：未签名的 `.command` 被 Gatekeeper 拦，或者沙箱里的进程被禁止「在终端中打开文稿」。而且它会弹一个终端窗口。已删 —— 而且就算它能跑，也救不了「PS 拉不起外部 App」这个根本问题，最后还是回到 launchd 监听（见上文「随 PS 启动」）。
 
+**19. 菜单栏图标怎么都不出现？先看 Bartender**
+新加的 status item 在菜单栏里找不到，`tray.getBounds()` 返回 `x=-3262`（在屏幕外）。换图标、换尺寸、去掉 `setTemplateImage`、改 `dock.show/hide` 的顺序，全都没用。
+真正原因是装了 **Bartender 4**：它把没有被点名的第三方图标一律塞进 `special.AllOtherItems` 藏起来。它自己的配置就写着：
+```
+Hide = [..., "special.AllOtherItems"]
+Show = ["com.mowglii.ItsycalApp-ItsycalStatusItem", ...]
+```
+处理：往 `~/Library/Preferences/com.surteesstudios.Bartender.plist` 的 `ProfileSettings:activeProfile:Show` 里加一条 `<bundleID>-Item-0`（这里是 `com.wocongdongtulai.aidirect-Item-0`），然后 **退出 Bartender → 改 plist → `killall cfprefsd` → 重新打开 Bartender**。顺序不能反，Bartender 退出时会把内存里的配置写回去覆盖改动。
+教训：菜单栏图标消失先 `pgrep -fl Bartender`，别在 Electron 那边瞎调。
+
+**20. 菜单栏图标要给 22pt 和 @2x 两个文件**
+只放一张 44×44 的 png，macOS 会当成 44pt 去排版，比菜单栏本身还高。正确做法是 `trayTemplate.png`（22×22）配 `trayTemplate@2x.png`（44×44），文件名以 `Template` 结尾 + `setTemplateImage(true)`，系统会按深浅色自动反白，只用一份灰度图就够。
+
+**21. App 图标别把 200px 的 logo 直接塞进 icns**
+`assets/make-icons.py` 干两件事：① 彩色 logo 缩到 1024 画布的 824×824 圆角底上（Big Sur 图标网格），logo 占内容区 78%；② 灰度版按「越黑越不透明」映射成纯黑 + alpha 的模板图给菜单栏用。
+换完图标要重新 `codesign --force --deep --sign -` 并 `lsregister -f` 刷 LaunchServices 缓存，否则 Finder 里还是旧图。
+
+**22. `curl /quit` 之后立刻再启动，会静默退出**
+后台刚通过 `/quit` 退出，单例锁还没完全释放，这时 `open` 或直接跑二进制都是「进程闪一下就没了」——连 `boot` 日志都不写，看起来像启动失败。等 10～12 秒再 `open -g -n` 就正常。排查这类问题时别急着改代码。
+
+**23. 面板的浮动/停靠/关闭按钮，插件管不了**
+UXP 的 `entrypoints` 只有 `panel` 和 `command`，没有「设置面板以浮动形式出现」这类接口。面板标签拖出面板组就是浮动窗口，点 × 就是关闭，全是 Photoshop 自己的行为。插件能做的只是控制**面板内部**显示多少内容 —— 所以做了「收起 / 展开」，收起后只剩状态点、描述框和执行按钮，适合缩在画布角落。
+
 ## 页面自动化（automation.js）
 
 豆包页面里用到的句柄，都是实测抓出来的：
@@ -252,6 +275,12 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wocongdongtulai.aidi
 4. 回来的时候已经是一张新图层贴在原位，默认还带着「只保留选区内」的蒙版
 
 `Enter` 直接执行，`Shift+Enter` 换行。整个流程 20～40 秒，主要卡在豆包出图。
+
+### 想让它像浮动工具条
+
+把面板标签从面板组里拖出来，它就是一个浮在画布上的窗口，可以拉到画布角落。再点状态栏最右边那颗 `⌃`，面板会收成只剩「描述框 + 执行」的窄条（宽 260px 也能正常用），`⌄` 展开回完整形态，收起状态会记住。
+
+浮动和关闭是 Photoshop 自己的面板行为，插件改不了；关掉面板不影响后台，`增效工具 → AI 直联` 随时能再打开。
 
 面板状态栏右侧那颗按钮是活的：连不上时它叫「启动」，点了会拉起后台并一直在旁边等它连上；连上后自动隐藏，只留「自检」。
 

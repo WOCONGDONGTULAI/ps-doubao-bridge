@@ -47,11 +47,16 @@ function showMain() {
 function makeTray() {
   try {
     const icon = nativeImage.createFromPath(path.join(__dirname, 'assets/trayTemplate.png'));
+    // 灰度图 + 纯黑 RGB + alpha，交给系统按深浅色自动反白
     icon.setTemplateImage(true);
     tray = new Tray(icon);
     tray.setToolTip('AI 直联 · 后台运行中');
     tray.on('click', () => showMain());
-    log('tray ok', 'icon=' + (icon.isEmpty() ? 'EMPTY' : 'valid'));
+    log('tray ok', 'icon=' + (icon.isEmpty() ? 'EMPTY' : 'valid'), 'size=' + JSON.stringify(icon.getSize()));
+    setTimeout(() => {
+      try { log('tray bounds', JSON.stringify(tray.getBounds())); }
+      catch (e) { log('tray bounds fail', e.message); }
+    }, 1500);
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '打开窗口', click: () => showMain() },
       { label: '收起到后台', click: () => { try { win.hide(); } catch (_) {} } },
@@ -218,12 +223,15 @@ if (!app.requestSingleInstanceLock()) {
       }
     });
 
-    makeTray();
 
     // 静默 = 不弹窗口 + 不进 Dock，只留菜单栏一个图标。
     // Dock 里那一格对「后台常驻」这种工具是纯噪音，用户明确要求藏掉。
     if (SILENT) {
-      try { app.dock.hide(); } catch (_) {}
+      // 不碰 app.dock：Info.plist 的 LSUIElement=true 已经让 app 不进 Dock。
+      // 一旦调用 dock.show()/dock.hide()，NSStatusBar 会重新排布，
+      // 刚建好的菜单栏图标就被挪到屏幕外（getBounds 返回负 x，实测）。
+      log('silent: dock handled by LSUIElement');
+      makeTray();
     } else {
       win.show();
       win.focus();

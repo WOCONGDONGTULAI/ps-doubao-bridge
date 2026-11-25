@@ -29,6 +29,18 @@ body { display: flex; flex-direction: column; padding: 10px 12px 8px 12px; }
 .mini.go:hover { background-color: #5b7bff; }
 .mini.go:disabled { background-color: #33363d; color: #7c7f87; }
 
+/* 收起/展开：面板浮在画布角落时，收成一条只留「写描述 + 执行」的窄条 */
+.mini.chev { width: 22px; padding: 0; color: #9a9da5; font-size: 12px; }
+.mini.chev:hover { color: #e6e7ea; }
+
+body.compact #btnShow,
+body.compact #btnPing,
+body.compact .label,
+body.compact #maskMode,
+body.compact .foot { display: none; }
+body.compact textarea { height: 54px; margin-bottom: 8px; }
+body.compact .primary { height: 28px; margin-bottom: 8px; font-size: 12px; }
+
 /* ---- 表单 ---- */
 .label { color: #9a9da5; font-size: 11px; margin-bottom: 5px; }
 
