@@ -101,7 +101,6 @@ async function doLaunch(manual) {
   if (manual) setStep('正在启动后台…');
 
   let shell = null;
-  let launchErr = '';
   try {
     shell = require('uxp').shell;
   } catch (e) {
@@ -112,37 +111,27 @@ async function doLaunch(manual) {
   let launched = false;
   const tried = [];
 
-  // ① openPath：最正规的方式，需要 manifest 里的 launchProcess 权限
+  // openPath 是唯一可行的一条：.app 本质是目录，目录没有扩展名，
+  // 所以 manifest 的 launchProcess.extensions 里必须有空字符串 ""，否则必然报
+  // Extension "" is not accepted。第二个参数是授权框里给用户看的说明文字。
+  // （openExternal 用 file:// 打开 app 不行 —— 只会开一个 Finder 窗口，Adobe 官方也确认不支持）
+  const NOTE = 'AI 直联需要在后台启动一个常驻服务（豆包网页 + 自动贴回），面板才能把改好的图送回 Photoshop';
   for (const p of APP_CANDIDATES) {
     if (launched) break;
     try {
-      await shell.openPath(p);
-      launched = true;
+      const r = await shell.openPath(p, NOTE);
+      // 官方约定：成功 resolve 空字符串，失败 resolve 错误信息（个别情况才抛异常）
+      if (r === '' || r === undefined || r === null) launched = true;
+      else tried.push(p.split('/').pop() + ' → ' + String(r).slice(0, 80));
     } catch (e) {
-      tried.push('openPath ' + p.split('/').pop() + ' → ' + errText(e));
+      tried.push(p.split('/').pop() + ' → ' + errText(e));
     }
   }
 
-  // ② openExternal：退路，需要 file scheme 权限
-  if (!launched) {
-    for (const p of APP_CANDIDATES) {
-      if (launched) break;
-      try {
-        await shell.openExternal('file://' + encodeURI(p));
-        launched = true;
-      } catch (e) {
-        tried.push('openExternal → ' + errText(e));
-      }
-    }
-  }
-
-  if (!launched) {
-    setStep('启动失败：' + tried.join('；'));
-    return;
-  }
-
-  // 起来后追一轮，连上就停。启动全程静默，不主动弹窗
+  // 不管上面成功与否，都追一轮 ping —— 系统授权框可能要等用户点「允许」，
+  // App 是过几秒才真的起来，当场报错不代表没打开
   let tries = 0;
+  const maxTries = launched ? 40 : 20;
   clearTimeout(launchTimer);
   const chase = async () => {
     tries += 1;
@@ -152,8 +141,15 @@ async function doLaunch(manual) {
       else setStep('后台已连接 · 豆包没登录，点顶部「豆包」登录');
       return;
     }
-    if (tries < 40) launchTimer = setTimeout(chase, 1000);
-    else setStep('发出了启动请求但连不上：从应用程序里手动打开一次「AI直联」，之后点 Dock 图标即可');
+    if (tries < maxTries) {
+      launchTimer = setTimeout(chase, 1000);
+      return;
+    }
+    if (!launched) {
+      setStep('启动失败：' + tried.join('；') + '（首次会弹授权框，点「允许」并勾上记住选择，之后就一键直连）');
+    } else {
+      setStep('发出了启动请求但连不上：从应用程序里手动打开一次「AI直联」，之后点 Dock 图标即可');
+    }
   };
   launchTimer = setTimeout(chase, 900);
 }

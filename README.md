@@ -100,6 +100,32 @@ Electron 32+ 拿不到 `File.path`，preload 里改用 `webUtils.getPathForFile(
 **8. 插件目录名要和 manifest 的 id 对齐**
 目录是 `<id>_<version>`。同一个 id 放两份会互相顶掉，升级前先把旧目录挪走。
 
+**9. `shell.openPath` 打开 .app 必须靠 `""`（最大的坑）**
+写 `"extensions": [".app"]` 一定失败，报：
+
+```
+Extension "" is not accepted for the path /Users/.../AIDirect.app
+```
+
+因为 `.app` 在系统眼里是**目录**，目录没有扩展名，UXP 算出来的 ext 就是空串。必须在数组里加空字符串：
+
+```json
+"launchProcess": { "schemes": ["https"], "extensions": [".app", ""] }
+```
+
+Adobe 官方文档原话：「Add an empty string `""` when the plugin needs to open folders」。这个坑踩了很久，报错信息里那个 `Extension ""` 就是全部线索。
+
+**10. `openPath` 有第二个参数，别浪费**
+`shell.openPath(path, developerText)` —— 第二个参数会显示在 PS 的授权弹窗里。不给的话用户只看到一个裸路径和「允许/阻止」，多半会点阻止。给了就能写清楚为什么。
+
+另外返回值也反直觉：**成功是 `resolve('')`，失败是 `resolve(错误字符串)`**，不是只有 reject。两种都得判。
+
+**11. `openExternal('file://...')` 打不开 .app**
+只会弹一个授权框，允许之后系统打开一个 Finder 窗口 —— app 根本没启动。Adobe 官方也确认 `file` scheme 这条路不通。想启动 app 只有 `openPath`。
+
+**12. 改完 manifest 必须 unload + load**
+reload 插件不够，改动的权限声明不会生效，表现为「代码改了但行为没变」。最省事的做法就是重启 PS。
+
 ## 页面自动化（automation.js）
 
 豆包页面里用到的句柄，都是实测抓出来的：
@@ -147,6 +173,8 @@ Electron 32+ 拿不到 `File.path`，preload 里改用 `webUtils.getPathForFile(
 `~/Applications/AIDirect.app` —— 目录名是纯英文，但 Finder 里显示的是「AI直联」（靠 `CFBundleDisplayName`）。
 
 原因：UXP 的 `shell.openPath` 对含中文的路径不一定稳，面板要能从 PS 里把后台拉起来，路径就不能有非 ASCII 字符。启动失败时面板会把每一步的真实报错直接打在进度行上，不用猜。
+
+真正让启动跑通的是 manifest 里 `extensions` 那个空字符串 —— 详见「踩过的坑」第 9 条。
 
 同时加了单实例锁：面板连点时不会起出两个后台互相抢端口和登录态。
 
