@@ -25,9 +25,9 @@ async function inPage(code, wc) {
   return target.executeJavaScript(code, true);
 }
 
-// 把 base64 图片塞进附件入口
-async function uploadImage(base64, wc) {
-  const code = `(function(){
+// 把图片写成 File 塞进 page 里已有的 input[type=file]
+function injectCode(base64) {
+  return `(function(){
     var input = document.querySelector('input[type=file]');
     if (!input) return JSON.stringify({ok:false, why:'页面里没有文件输入口'});
     var bin = atob(${JSON.stringify(base64)});
@@ -40,10 +40,61 @@ async function uploadImage(base64, wc) {
     input.dispatchEvent(new Event('change', {bubbles:true}));
     return JSON.stringify({ok:true, bytes:u8.length});
   })()`;
-  const raw = await inPage(code, wc);
-  const r = JSON.parse(raw);
-  if (!r.ok) throw new Error('上传失败: ' + r.why);
-  log('uploaded bytes=' + r.bytes);
+}
+
+// 点「上传」按钮，用 CDP 拦下随后弹出的系统文件框，拿到它临时创建的那个 input
+// 为什么非得这么绕：豆包的 input[type=file] 不是预置的，点按钮那一刻才创建。
+// 而按钮内部会调 input.click()，系统文件选择框一弹出来，渲染进程就被挂住 ——
+// 之后所有 executeJavaScript 都只会返回 null，整个面板看起来像死了。
+// Page.setInterceptFileChooserDialog 正好能在「弹框」这一步截住，拿到 backendNodeId。
+async function pickFileChooser(target) {
+  let backendNodeId = 0;
+  const onMsg = (_e, method, params) => {
+    if (method === 'Page.fileChooserOpened') backendNodeId = params.backendNodeId;
+  };
+  try { target.debugger.attach('1.3'); } catch (e) {}
+  await target.debugger.sendCommand('Page.enable');
+  await target.debugger.sendCommand('DOM.enable');
+  await target.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
+  target.debugger.on('message', onMsg);
+  try {
+    const clicked = await inPage(`(function(){
+      var b = document.querySelector('[data-testid="upload_file_button"]')
+           || document.querySelector('[data-testid*="upload"]');
+      if (!b) return false;
+      b.click();
+      return true;
+    })()`, target);
+    if (!clicked) throw new Error('找不到上传按钮（豆包可能又改版了）');
+    for (let i = 0; i < 30 && !backendNodeId; i++) await sleep(120);
+    if (!backendNodeId) throw new Error('点了上传按钮，文件选择框没弹出来');
+  } finally {
+    target.debugger.removeListener('message', onMsg);
+  }
+  return backendNodeId;
+}
+
+// 把导出的图送进豆包的上传入口
+async function uploadImage(ex, wc) {
+  const target = wc || findGuest();
+  if (!target) throw new Error('豆包页面还没加载好');
+
+  const has = await inPage('(function(){return !!document.querySelector(\'input[type=file]\')})()', target);
+  if (has) {
+    const r = JSON.parse(await inPage(injectCode(ex.base64), target));
+    if (!r.ok) throw new Error('上传失败: ' + r.why);
+    log('uploaded(js) bytes=' + r.bytes);
+    return;
+  }
+
+  const backendNodeId = await pickFileChooser(target);
+  try {
+    await target.debugger.sendCommand('DOM.setFileInputFiles', { files: [ex.png], backendNodeId });
+    log('uploaded(cdp) path=' + ex.png);
+  } finally {
+    try { await target.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }); } catch (e) {}
+    try { target.debugger.detach(); } catch (e) {}
+  }
 }
 
 // 等附件真正挂到输入区（出现 blob: 预览）
@@ -163,7 +214,7 @@ async function runFlow(opts) {
   log('export scope=' + ex.scope + ' sel=' + ex.sel + ' rect=' + ex.rect + ' kb=' + Math.round(ex.base64.length / 1365));
 
   step('把选区图发到豆包…');
-  await uploadImage(ex.base64, wc);
+  await uploadImage(ex, wc);
 
   step('等豆包接收图片…');
   const attached = await waitAttachment(wc);

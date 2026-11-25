@@ -31,6 +31,33 @@ function send(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+// 问豆包页面自己：登录了没、编辑器在不在。
+// 只看 findGuest() 是不够的 —— 登录掉了 webview 照样活着，面板却会显示「豆包就绪」，
+// 然后用户点执行，跑到上传那步才报错，前面白等一轮。
+async function guestState() {
+  const wc = flow.findGuest();
+  if (!wc) return { ready: false, needLogin: false, why: 'no-page' };
+  try {
+    const raw = await Promise.race([
+      wc.executeJavaScript(`(function(){
+        try {
+          var login = !!document.querySelector('[data-testid="to_login_button"]');
+          var ed = !!document.querySelector('div.tiptap.ProseMirror, [contenteditable="true"]');
+          return JSON.stringify({ login: login, ed: ed });
+        } catch (e) { return ''; }
+      })()`, false),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 1200)),
+    ]);
+    const s = JSON.parse(raw || '{}');
+    if (s.login) return { ready: false, needLogin: true, why: 'need-login' };
+    if (!s.ed) return { ready: false, needLogin: false, why: 'no-editor' };
+    return { ready: true, needLogin: false, why: '' };
+  } catch (e) {
+    // 页面被系统文件框挂住时就会走到这里
+    return { ready: false, needLogin: false, why: 'unresponsive' };
+  }
+}
+
 function readBody(req) {
   return new Promise((resolve) => {
     let raw = '';
@@ -99,13 +126,17 @@ function handler(req, res) {
   }
 
   if (url.pathname === '/ping') {
-    return send(res, 200, {
+    // 别拿「有 webview」当「能用」：登录掉了页面照样在，得问页面本身。
+    // 加超时是因为渲染进程一旦被系统文件框挂住，executeJavaScript 会永远不返回。
+    return guestState().then((g) => send(res, 200, {
       ok: true,
       app: 'AI 直联',
-      doubaoReady: !!flow.findGuest(),
+      doubaoReady: g.ready,
+      needLogin: g.needLogin,
+      why: g.why,
       busy: state.running,
       port: PORT,
-    });
+    }));
   }
 
   if (url.pathname === '/state') {

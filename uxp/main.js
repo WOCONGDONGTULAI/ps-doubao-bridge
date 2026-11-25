@@ -60,7 +60,9 @@ async function ping() {
     setLaunchVisible(false);
     if (r.busy) el('status').textContent = '已连接 · 正在执行';
     else if (r.doubaoReady) el('status').textContent = '已连接 · 豆包就绪';
-    else el('status').textContent = '已连接 · 请登录豆包';
+    else if (r.needLogin) el('status').textContent = '已连接 · 请点「豆包」登录';
+    else if (r.why === 'unresponsive') el('status').textContent = '豆包页面卡住了';
+    else el('status').textContent = '已连接 · 豆包没准备好';
     return r;
   } catch (e) {
     setDot('off');
