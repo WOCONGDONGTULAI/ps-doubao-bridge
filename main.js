@@ -1,9 +1,18 @@
-const { app, BrowserWindow, ipcMain, shell, session, webContents, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, session, webContents, Tray, Menu, nativeImage, powerSaveBlocker } = require('electron');
 
 // 这台机器上 Electron 起不了自己的沙箱（sandbox initialization failed: Operation not permitted），
 // 放在这里程序化关掉，双击启动就不用带任何参数
 app.commandLine.appendSwitch('no-sandbox');
 app.disableHardwareAcceleration();
+
+// 窗口 hide() 之后 Chromium 会把窗口标记为「被遮挡」，把渲染进程降到后台优先级：
+// 定时器被拉长到秒级甚至分钟级、rAF 直接停，豆包那种流式出图就跟着卡住。
+// 现象很典型 —— 后台藏着跑要等很久，一旦把窗口点开，图立刻刷出来。
+// 这四个开关是让「看不见的窗口」照常按前台优先级跑。
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-features', 'IntensiveWakeUpThrottling');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -90,8 +99,22 @@ if (!app.requestSingleInstanceLock()) {
 
     // 给 PS 面板用的本地接口（127.0.0.1:17860）
     readyAt = Date.now();
+
+    // macOS 的 App Nap：窗口不可见 + 没音频 → 系统判定这个 app 在「闲着」，
+    // 把定时器精度和 CPU 时间片一起往下压。豆包出图是流式渲染 + 一路网络回调，
+    // 被 Nap 压住就慢好几倍；一开窗口 Nap 立刻解除，积压的数据瞬间补完，
+    // 所以看起来是「打开马上就加载出来」。这颗 blocker 就是让系统别对后台进程下手。
+    // 注意只拦 suspension，不拦 display sleep —— 别影响用户息屏。
+    try {
+      const id = powerSaveBlocker.start('prevent-app-suspension');
+      log('powerSaveBlocker started id=' + id + ' active=' + powerSaveBlocker.isStarted(id));
+    } catch (e) {
+      log('powerSaveBlocker fail', e.message);
+    }
+
     server.start({
       showWindow: () => showMain(),
+      hideWindow: () => { try { if (win) win.hide(); } catch (_) {} return true; },
       quitApp: () => { app.isQuitting = true; app.quit(); },
     });
 
@@ -206,6 +229,22 @@ if (!app.requestSingleInstanceLock()) {
     });
 
     win.webContents.on('did-fail-load', (_e, code, desc) => log('renderer fail', code, desc));
+
+    // webview 里的豆包页面是独立的 webContents，父窗口的 webPreferences 管不到它，
+    // 必须单独关掉它自己的后台节流，否则窗口一藏，豆包那边就掉到后台优先级
+    win.webContents.on('did-attach-webview', (_e, guest) => {
+      try {
+        guest.setBackgroundThrottling(false);
+        log('webview attached, throttling off', guest.getURL().slice(0, 40));
+      } catch (err) {
+        log('webview throttling fail', err.message);
+      }
+      // 豆包在页面被判定 hidden 时会主动降频，顺手把 visibility 状态也顶住
+      guest.on('did-finish-load', () => {
+        try { guest.setBackgroundThrottling(false); } catch (_) {}
+      });
+    });
+
     win.webContents.on('console-message', (e) => {
       const m = (e && e.message) || '';
       if (m) log('console:', m.slice(0, 300));

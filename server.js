@@ -79,6 +79,7 @@ function safePath(p) {
 }
 
 let showWin = () => {};
+let hideWin = () => {};
 let quitApp = () => {};
 
 function startRun(payload) {  if (state.running) return { ok: false, error: '上一单还在跑，等它完成' };
@@ -180,6 +181,12 @@ function handler(req, res) {
     return send(res, 200, { ok: true, visible: visible });
   }
 
+  // 收起到后台。以前只有托盘菜单能点，加个 HTTP 口方便自动化验证
+  if (url.pathname === '/hide') {
+    try { hideWin(); } catch (_) {}
+    return send(res, 200, { ok: true });
+  }
+
   // 面板要显示的选区/结果缩略图，转成 data URI 直接给 img
   if (url.pathname === '/img') {
     const p = safePath(url.searchParams.get('path'));
@@ -197,6 +204,7 @@ function handler(req, res) {
 
 function start(opts) {
   if (opts && typeof opts.showWindow === 'function') showWin = opts.showWindow;
+  if (opts && typeof opts.hideWindow === 'function') hideWin = opts.hideWindow;
   if (opts && typeof opts.quitApp === 'function') quitApp = opts.quitApp;
   const srv = http.createServer(handler);
   srv.on('error', (e) => {

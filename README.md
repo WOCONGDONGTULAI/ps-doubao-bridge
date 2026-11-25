@@ -169,6 +169,31 @@ Show = ["com.mowglii.ItsycalApp-ItsycalStatusItem", ...]
 **23. 面板的浮动/停靠/关闭按钮，插件管不了**
 UXP 的 `entrypoints` 只有 `panel` 和 `command`，没有「设置面板以浮动形式出现」这类接口。面板标签拖出面板组就是浮动窗口，点 × 就是关闭，全是 Photoshop 自己的行为。插件能做的只是控制**面板内部**显示多少内容 —— 所以做了「收起 / 展开」，收起后只剩状态点、描述框和执行按钮，适合缩在画布角落。
 
+**24. 窗口一藏，出图就变慢 —— macOS App Nap，不是网络问题**
+后台窗口收起来之后，同一个流程要等很久；一开窗口，图「唰」地就出来了。一开始以为是 Chromium 的后台节流（`document.visibilityState`、rAF、定时器精度），逐个测下来全正常 —— 隐藏时 rAF 仍是 61 帧，`setTimeout` 漂移 51ms，页面根本没被冻结。真因在更外面一层：**macOS 的 App Nap**。窗口不可见 + 没音频 → 系统认为这个 app 在「闲着」，把整个进程的定时器精度和 CPU 时间片都往下压；豆包出图是流式渲染加一路网络回调，被压住就慢好几倍。开窗口时 Nap 立刻解除，积压的数据一次性补完，所以看着像「一打开就加载好了」。
+
+修法是两颗药一起吃：
+
+- `powerSaveBlocker.start('prevent-app-suspension')` —— 让系统别对这个后台进程施加 App Nap。只拦 suspension，不拦 display sleep，不影响息屏
+- Chromium 这边也照旧按住：`disable-renderer-backgrounding`、`disable-background-timer-throttling`、`disable-backgrounding-occluded-windows`，外加对 webview 的 guest 单独 `setBackgroundThrottling(false)`
+
+验证：隐藏状态下拿 `pmset -g assertions` 能看到本进程的 `NoIdleSleepAssertion`；同时在隐藏状态跑完整流程，24 秒出图贴回，和前台速度一致。
+
+```bash
+# 断言里应该出现自己的 Electron 进程
+pmset -g assertions | grep -i electron
+```
+
+**25. Chrome 的开关要能被 Electron 真的传下去，得看渲染进程命令行**
+`app.commandLine.appendSwitch(...)` 加完，别只看主进程的 `argv`。真正生效的证据在子进程命令行里：
+
+```bash
+pgrep -fl "Electron Helper (Renderer)" | head -1
+# 能看到 --disable-background-timer-throttling 才算传到渲染进程
+```
+
+另外自定 `--xxx` 参数直接传给 Electron 二进制会报 `bad option: --xxx` 然后退出，临时调试开关别用命令行参数，改成硬编码一个常量更省事。
+
 ## 页面自动化（automation.js）
 
 豆包页面里用到的句柄，都是实测抓出来的：
