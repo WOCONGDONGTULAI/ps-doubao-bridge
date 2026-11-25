@@ -53,16 +53,48 @@ async function post(path, body) {
 }
 
 // ---------- 连接状态 ----------
+// 面板底部的提示语必须跟着真实状态走。
+// 之前踩过：启动流程里 ping 一次、当时豆包页面还没加载完（no-editor），就写死成
+// 「豆包没登录，点顶部『豆包』登录」再也不改 —— 后台其实早就就绪了，底部还挂着这句假警报。
+const HINT_STEPS = [
+  '',
+  '等待指令',
+  '后台已连接，可以执行了',
+  '后台已连接 · 豆包没登录，点顶部「豆包」登录',
+  '正在连接豆包页面…',
+  '豆包没登录，点「豆包」登录',
+  '豆包页面卡住，点「豆包」看看',
+  '豆包还没登录，正在打开窗口…',
+];
+
+let lastPing = null;
+
+function refreshHint(r) {
+  const cur = (el('step').textContent || '').trim();
+  if (HINT_STEPS.indexOf(cur) < 0) return; // 任务结果 / 错误信息不覆盖
+  if (r.busy) return;
+  if (r.doubaoReady) setStep('等待指令');
+  else if (r.needLogin) setStep('豆包没登录，点「豆包」登录');
+  else if (r.why === 'unresponsive') setStep('豆包页面卡住，点「豆包」看看');
+  else setStep('正在连接豆包页面…');
+}
+
 async function ping() {
   try {
     const r = await get('/ping');
-    setDot('on');
+    lastPing = r;
+    // 绿灯只代表「现在真的能跑」：后台通着但豆包没登录/页面卡住，一样是跑不了，
+    // 显示绿灯会让人白点一次执行
+    setDot((r.doubaoReady || r.busy) ? 'on' : 'off');
     setLaunchVisible(false);
     if (r.busy) el('status').textContent = '已连接 · 正在执行';
     else if (r.doubaoReady) el('status').textContent = '已连接 · 豆包就绪';
     else if (r.needLogin) el('status').textContent = '已连接 · 请点「豆包」登录';
     else if (r.why === 'unresponsive') el('status').textContent = '豆包页面卡住了';
     else el('status').textContent = '已连接 · 豆包没准备好';
+    refreshHint(r);
+    // 收起态会藏掉「豆包」按钮，但没就绪时它正是唯一能救场的入口，得露出来
+    syncShowBtn();
     return r;
   } catch (e) {
     setDot('off');
@@ -71,6 +103,15 @@ async function ping() {
     ensureBackend();
     return false;
   }
+}
+
+// 收起态：豆包没就绪时把「豆包」按钮显示出来，否则保持隐藏
+function syncShowBtn() {
+  const compact = document.body.className === 'compact';
+  const need = !(lastPing && lastPing.doubaoReady);
+  const b = el('btnShow');
+  if (!b) return;
+  b.style.display = (compact && !need) ? 'none' : 'inline-block';
 }
 
 // 「启动」按钮只在后台没起来时出现
@@ -151,8 +192,11 @@ async function doLaunch(manual) {
     tries += 1;
     const r = await ping();
     if (r) {
+      // 只说当前确实成立的话：后台刚起来时豆包页面可能还没加载完，
+      // 那一刻就写死「没登录」会变成假警报，之后再也刷不掉
       if (r.doubaoReady) setStep('后台已连接，可以执行了');
-      else setStep('后台已连接 · 豆包没登录，点顶部「豆包」登录');
+      else if (r.needLogin) setStep('豆包没登录，点「豆包」登录');
+      else setStep('正在连接豆包页面…');
       return;
     }
     if (tries < maxTries) {
@@ -303,6 +347,7 @@ function setCompact(on, save) {
   el('btnPing').style.display = on ? 'none' : 'inline-block';
   el('maskMode').style.display = on ? 'none' : '';
   el('foot').style.display = on ? 'none' : '';
+  if (on) syncShowBtn();
   el('prompt').style.height = on ? '54px' : '96px';
   el('prompt').style.marginBottom = on ? '8px' : '10px';
   el('btnRun').style.height = on ? '28px' : '32px';
@@ -351,7 +396,7 @@ function init() {
 
   // 面板一加载就报个到：后台日志里能看到「panel v16」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=17').catch(() => {});
+  fetch(BASE + '/hi?v=18').catch(() => {});
 }
 
 init();
