@@ -280,6 +280,21 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wocongdongtulai.aidi
 
 ## 装法
 
+### 用打好的包（推荐）
+
+从 [Releases](https://github.com/WOCONGDONGTULAI/ps-doubao-bridge/releases) 下 `AIDirect-*-mac-arm64.zip`，解压后：
+
+```bash
+cd AIDirect-22
+sh install.sh          # 或者双击 install.command
+```
+
+脚本会做完这五件事：装 App 到 `~/Applications`、去掉下载隔离标记、装随 PS 启动的 LaunchAgent、注册 UXP 面板、把后台上起来。装完**重启一次 Photoshop**，在 `增效工具 → AI 直联` 里点开面板。
+
+第一次用要在面板顶部点「豆包」登录一次，之后不用再登。
+
+### 从源码跑
+
 1. **面板**：把 `uxp/` 整个拷到
    `~/Library/Application Support/Adobe/UXP/Plugins/External/doubao-ps-panel_1.0.0`
 2. **后台**：`npm install`，然后
@@ -291,6 +306,30 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wocongdongtulai.aidi
 4. 打开「窗口 > 增效工具」（或插件面板停靠区），点「AI 直联」
 5. 面板右上角圆点变绿就通了。**如果圆点是红的、状态写着「后台没启动」，点状态栏那颗蓝色「启动」按钮** —— 面板会自己把 `~/Applications/AIDirect.app` 拉起来，连上就自动停
 6. 第一次用要在豆包窗口里登一次（点顶部「豆包」按钮），登录态存在 `persist:doubao` 分区，之后不用再登
+
+## 打包
+
+`build.sh` 一条命令出分发包，不需要 electron-builder / electron-packager：
+
+```bash
+sh build.sh 23        # 参数是版本号，跟 Release tag 对齐
+```
+
+产物在 `dist/`：
+
+```
+dist/AIDirect.app                     280MB   可直接双击
+dist/AIDirect-23-mac-arm64.zip        128MB   带 install.sh 的完整分发包
+```
+
+做的事：拿 `node_modules/electron/dist/Electron.app` 当底座 → 换可执行名 `Electron` → `AIDirect`（活动监视器里显示的就是 `AIDirect`，不再是 `Electron`）→ 写 Info.plist（`CFBundleDisplayName=AI直联`、`LSUIElement=true` 从系统层面不进 Dock）→ 换图标 → 把代码放进 `Contents/Resources/app` → ad-hoc 重签 → `ditto` 压缩。
+
+几个容易踩的点：
+
+- **`cp -a` 而不是 `cp -R`**：`Frameworks/` 里全是符号链接，`cp -R` 会实体化，体积从 280MB 涨到 700MB+
+- **`ditto -c -k --keepParent` 而不是 `zip -r`**：同理，`zip` 会破坏符号链接和签名
+- **重签要 `--deep`**：改了 Info.plist 之后不重签，双击会被 Gatekeeper 直接拦
+- **自签名 App 从网上下载仍会被拦**：install.sh 里 `xattr -dr com.apple.quarantine` 就是干这个的，用户手动解压后也要跑一次
 
 ## 用法
 
