@@ -160,7 +160,9 @@ async function doLaunch(manual) {
     if (!launched) {
       setStep('启动失败：' + tried.join('；') + '（首次会弹授权框，点「允许」并勾上记住选择，之后就一键直连）');
     } else {
-      setStep('发出了启动请求但连不上：从应用程序里手动打开一次「AI直联」，之后点 Dock 图标即可');
+      // openPath 返回成功 ≠ 系统真的把 app 启动起来了。
+      // 实测：PS 的插件进程把请求交给系统后会被静默丢掉，app 根本没起来。
+      setStep('系统没让 Photoshop 直接启动后台：请到「应用程序」里双击一次「AI直联」；登录过一次系统后它会自动随 PS 起来');
     }
   };
   launchTimer = setTimeout(chase, 900);

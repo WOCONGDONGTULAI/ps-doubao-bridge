@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.wocongdongtulai.aidirect.watch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>/Users/xiaominr/Library/Application Support/AIDirect/start-backend.sh</string>
+  </array>
+  <key>WatchPaths</key>
+  <array><string>/Users/xiaominr/Library/Logs/Adobe/Adobe Photoshop 2025</string></array>
+  <key>RunAtLoad</key><false/>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict></plist>

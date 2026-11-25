@@ -184,6 +184,38 @@ reload 插件不够，改动的权限声明不会生效，表现为「代码改�
 
 同时加了单实例锁：面板连点时不会起出两个后台互相抢端口和登录态。
 
+## 随 PS 启动：为什么用 LaunchAgent 而不是 openPath
+
+实测结论（2026-11-25，PS 26.2 / macOS 12）：
+
+**PS 的插件进程能把 `openPath` 请求发出去，系统会收下并返回成功，但目标 app 根本不会启动。**
+
+冷启动实测：退出 PS 和后台 → 启动 PS → 面板被恢复、JS 正常执行（日志里 `doubao-ps-panel ... status as enabled`）→ openPath 返回空串（成功）→ 等 60 秒，后台进程始终为 0。同一时刻在终端里 `open` 同一个 app，2 秒就起来了。所以不是 App 本身的问题，是 PS 那边发的启动请求被系统静默丢弃。
+
+manifest 权限、空扩展名、授权框这几关都过了，问题只在最后一跳。
+
+**改用 launchd 监听：**
+
+| 文件 | 作用 |
+|---|---|
+| `launcher/start-backend.sh` | 已在跑就直接退出（幂等），否则 `open` 拉起来 |
+| `launcher/com.wocongdongtulai.aidirect.watch.plist` | `WatchPaths` 盯着 `~/Library/Logs/Adobe/Adobe Photoshop 2025` |
+
+PS 每次启动都会在那个目录新建一个 `UXPLogs_<时间>.log`，目录内容一变 launchd 就触发脚本。于是「PS 启动 → 后台起来」成立，且不依赖 PS 的启动权限。
+
+安装：
+
+```bash
+cp launcher/start-backend.sh "$HOME/Library/Application Support/AIDirect/start-backend.sh"
+chmod +x "$HOME/Library/Application Support/AIDirect/start-backend.sh"
+cp launcher/com.wocongdongtulai.aidirect.watch.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.wocongdongtulai.aidirect.watch.plist
+```
+
+最后那句 `bootstrap` 如果报 `5: Input/output error`，说明当前会话拿不到 launchd 服务域（本机沙箱就是这样）。plist 放进 `~/Library/LaunchAgents` 后，**下次登录/重启会由系统自己加载**，不需要再手动 bootstrap。
+
+脚本里必须 `unset ELECTRON_RUN_AS_NODE`：从带这个变量的 shell 里执行时，Electron 会当成 node 跑，起来就退出（表现为「脚本跑了但没进程」）。
+
 ## 装法
 
 1. **面板**：把 `uxp/` 整个拷到
