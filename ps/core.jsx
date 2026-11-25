@@ -115,21 +115,10 @@ function dayuExport(taskId, outDir) {
         var w = r - l, h = b - t;
         if (w < 2 || h < 2) throw new Error('选区太小');
 
-        // 摊成正方形：豆包倾向于把上传图压成方图，先摊方避免回填时脸被拉宽
-        var side = Math.max(w, h);
-        if (side > docW) side = docW;
-        if (side > docH) side = docH;
-        var cx = (l + r) / 2, cy = (t + b) / 2;
-        var L2 = Math.round(cx - side / 2);
-        var T2 = Math.round(cy - side / 2);
-        if (L2 < 0) L2 = 0;
-        if (T2 < 0) T2 = 0;
-        if (L2 + side > docW) L2 = docW - side;
-        if (T2 + side > docH) T2 = docH - side;
-
+        // 按原选区比例导出，不再摊成正方形：
+        // 摊方会让上传图带进选区外一大片内容，用户要的是「框多大就传多大」
         dup = doc.duplicate('dayu_dup_' + taskId);
-        dup.selection.select([[L2, T2], [L2 + side, T2], [L2 + side, T2 + side], [L2, T2 + side]]);
-        dup.crop([L2, T2, L2 + side, T2 + side]);
+        dup.crop([l, t, r, b]);
 
         var pngPath = outDir + '/sel_' + taskId + '.png';
         dup.saveAs(new File(pngPath), new PNGSaveOptions(), true, Extension.LOWERCASE);
@@ -141,7 +130,7 @@ function dayuExport(taskId, outDir) {
             '"ok":1,' +
             '"png":"' + dayuEsc(pngPath) + '",' +
             '"sel":[' + l + ',' + t + ',' + r + ',' + b + '],' +
-            '"square":[' + L2 + ',' + T2 + ',' + side + '],' +
+            '"rect":[' + l + ',' + t + ',' + w + ',' + h + '],' +
             '"doc":[' + docW + ',' + docH + '],' +
             '"hasSel":' + hasSel +
             '}';
@@ -157,8 +146,8 @@ function dayuExport(taskId, outDir) {
 }
 
 // ---------------- 回填生成图 ----------------
-// square: "L,T,side"   sel: "l,t,r,b"   maskMode: none|reveal|clip
-function dayuPlace(taskId, outDir, imgPath, squareStr, selStr, maskMode) {
+// rect: "l,t,w,h"（原选区矩形）   sel: "l,t,r,b"   maskMode: none|reveal|clip
+function dayuPlace(taskId, outDir, imgPath, rectStr, selStr, maskMode) {
     var out = '{"ok":0,"error":"unknown"}';
     var oldUnits = app.preferences.rulerUnits;
     var oldDialogs = app.displayDialogs;
@@ -172,9 +161,10 @@ function dayuPlace(taskId, outDir, imgPath, squareStr, selStr, maskMode) {
         if (app.documents.length < 1) throw new Error('没有目标文档');
 
         var doc = app.activeDocument;
-        var sq = String(squareStr).split(',');
-        var L2 = parseFloat(sq[0]), T2 = parseFloat(sq[1]), side = parseFloat(sq[2]);
-        if (!(side > 0)) throw new Error('目标尺寸无效');
+        var rc = String(rectStr).split(',');
+        var L = parseFloat(rc[0]), T = parseFloat(rc[1]);
+        var W = parseFloat(rc[2]), H = parseFloat(rc[3]);
+        if (!(W > 0 && H > 0)) throw new Error('目标尺寸无效');
 
         srcDoc = app.open(tf);
         srcDoc.activeLayer.duplicate(doc, ElementPlacement.PLACEATBEGINNING);
@@ -190,11 +180,12 @@ function dayuPlace(taskId, outDir, imgPath, squareStr, selStr, maskMode) {
         var ch = b[3].value - b[1].value;
         if (!(cw > 0 && ch > 0)) throw new Error('图层尺寸异常');
 
-        if (Math.abs(cw - side) > 0.5 || Math.abs(ch - side) > 0.5) {
-            lay.resize((side / cw) * 100, (side / ch) * 100, AnchorPosition.TOPLEFT);
+        // 豆包回来的是 1:1，按原选区尺寸压回去，比例就还原了
+        if (Math.abs(cw - W) > 0.5 || Math.abs(ch - H) > 0.5) {
+            lay.resize((W / cw) * 100, (H / ch) * 100, AnchorPosition.TOPLEFT);
         }
         b = lay.bounds;
-        lay.translate(L2 - b[0].value, T2 - b[1].value);
+        lay.translate(L - b[0].value, T - b[1].value);
 
         // 导入完成后的固定一步：加图层蒙版
         var applied = 'none';

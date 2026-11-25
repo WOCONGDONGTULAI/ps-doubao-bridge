@@ -98,11 +98,11 @@ async function exportSelection() {
  * 贴回生成图，并在导入完成后加图层蒙版。
  * maskMode: 'none' | 'reveal' | 'clip'
  */
-async function placeResult(imgPath, square, sel, maskMode) {
+async function placeResult(imgPath, rect, sel, maskMode) {
   const dir = ensureDir();
   const taskId = 'gen_' + Date.now().toString(36);
   const mode = ['none', 'reveal', 'clip'].includes(maskMode) ? maskMode : 'clip';
-  return runTask('Place', [taskId, dir, imgPath, square, sel, mode], 60000);
+  return runTask('Place', [taskId, dir, imgPath, rect, sel, mode], 60000);
 }
 
 module.exports = { ping, exportSelection, placeResult, findPhotoshop, BRIDGE_DIR, ensureDir };

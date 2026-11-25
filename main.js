@@ -51,7 +51,7 @@ if (!app.requestSingleInstanceLock()) {
 
     ipcMain.handle('ps:place', async (_e, payload) => {
       try {
-        const r = await bridge.placeResult(payload.path, payload.square, payload.sel, payload.maskMode);
+        const r = await bridge.placeResult(payload.path, payload.rect, payload.sel, payload.maskMode);
         log('place ok', JSON.stringify(r));
         return { ok: true, ...r };
       } catch (e) { log('place fail', e.message); return { ok: false, error: e.message }; }

@@ -160,7 +160,7 @@ async function runFlow(opts) {
 
   step('读取 PS 选区…');
   const ex = await bridge.exportSelection();
-  log('export sel=' + ex.sel + ' square=' + ex.square + ' kb=' + Math.round(ex.base64.length / 1365));
+  log('export sel=' + ex.sel + ' rect=' + ex.rect + ' kb=' + Math.round(ex.base64.length / 1365));
 
   step('把选区图发到豆包…');
   await uploadImage(ex.base64, wc);
@@ -183,7 +183,7 @@ async function runFlow(opts) {
   const file = await downloadImage(url);
 
   step('贴回图层并加蒙版…');
-  const placed = await bridge.placeResult(file, ex.square, ex.sel, maskMode);
+  const placed = await bridge.placeResult(file, ex.rect, ex.sel, maskMode);
   log('placed ' + JSON.stringify(placed));
 
   return {
@@ -191,7 +191,7 @@ async function runFlow(opts) {
     file,
     selPng: ex.png,
     sel: ex.sel,
-    square: ex.square,
+    rect: ex.rect,
     bounds: placed.bounds,
     mask: placed.mask,
     hasMask: placed.hasMask,

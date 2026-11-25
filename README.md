@@ -34,7 +34,7 @@ UXP 的 `<webview>` 是**完全隔离**的：没有 `executeScript`，也没有 
 
 ```
 [PS 画布]
-   ① 读矩形选区 → 摊成正方形 → 导出透明 PNG
+   ① 读矩形选区 → 按原比例裁出 → 导出 PNG
                     ↓
 [Electron 窗口]
    ② 图片塞进豆包附件栏 + 填提示词 + 发送
@@ -45,7 +45,7 @@ UXP 的 `<webview>` 是**完全隔离**的：没有 `executeScript`，也没有 
    ⑤ 加图层蒙版（默认「只保留选区内」）
 ```
 
-⑤ 就是这一步：正方形补边出来的上下两条 padding 会被蒙版裁掉，所以最终只改了你框选的那一块，周围像素原样保留。
+⑤ 豆包出图固定是 1:1，所以回来时按原选区尺寸压回去，比例就还原了；再用蒙版把范围锁死在你框的那一块，周围像素原样保留。
 
 ## PS 侧接口
 
@@ -53,8 +53,8 @@ UXP 的 `<webview>` 是**完全隔离**的：没有 `executeScript`，也没有 
 
 | 函数 | 作用 |
 |---|---|
-| `dayuExport(taskId, outDir)` | 取选区 → 摊方 → 导出 PNG，返回 `sel / square / doc / hasSel` |
-| `dayuPlace(taskId, outDir, img, square, sel, maskMode)` | 贴回图层并对齐，然后加蒙版 |
+| `dayuExport(taskId, outDir)` | 取选区 → 按原比例裁出 → 导出 PNG，返回 `sel / rect / doc / hasSel` |
+| `dayuPlace(taskId, outDir, img, rect, sel, maskMode)` | 按 `rect` 缩放对齐贴回，然后加蒙版 |
 | `dayuMaskStep(doc, mode, sel)` | `none` / `reveal` / `clip` |
 | `dayuAddMask(revealAll)` | ActionManager 建蒙版 |
 | `dayuPing(taskId, outDir)` | 自检，返回 PS 版本与文档数 |
@@ -132,7 +132,7 @@ Electron 32+ 拿不到 `File.path`，preload 里改用 `webUtils.getPathForFile(
 ## 当前进度
 
 - ✅ PS 增效工具里的原生面板（UXP），可停靠可浮动
-- ✅ 选区导出（摊方）
+- ✅ 选区导出（原比例，框多大传多大）
 - ✅ 贴回对齐，误差 0
 - ✅ 导入后加图层蒙版，像素级验证
 - ✅ 上传 → 填词 → 发送 → 等图 → 下载 → 贴回，全链路实测通过（200×150 选区换成木质纹理，边界严格落在原选区）

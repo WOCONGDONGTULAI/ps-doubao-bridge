@@ -164,7 +164,7 @@ window.addEventListener('drop', async (e) => {
     }
     const r = await window.dy.place({
       path: filePath,
-      square: lastExport.square.join(','),
+      rect: lastExport.rect.join(','),
       sel: lastExport.sel.join(','),
       maskMode: maskMode(),
     });
