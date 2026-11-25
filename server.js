@@ -61,7 +61,8 @@ async function guestState() {
 function readBody(req) {
   return new Promise((resolve) => {
     let raw = '';
-    req.on('data', (c) => { raw += c; if (raw.length > 4e6) raw = raw.slice(0, 4e6); });
+    // 带参考图时 body 会到几 MB（base64 膨胀 4/3），上限给到 32MB
+    req.on('data', (c) => { raw += c; if (raw.length > 32e6) raw = raw.slice(0, 32e6); });
     req.on('end', () => {
       try { resolve(raw ? JSON.parse(raw) : {}); } catch (e) { resolve({}); }
     });
@@ -98,6 +99,7 @@ function startRun(payload) {  if (state.running) return { ok: false, error: '上
         prompt: payload.prompt,
         maskMode: payload.maskMode,
         uploadScope: payload.uploadScope,
+        ref: payload.ref,
         onStep: (m) => { state.step = m; },
       });
       state.result = r;

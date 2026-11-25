@@ -26,19 +26,25 @@ async function inPage(code, wc) {
 }
 
 // 把图片写成 File 塞进 page 里已有的 input[type=file]
-function injectCode(base64) {
+// files: [{base64, name, type}] —— 支持一次塞多张（豆包的 input 是 multiple 的），
+// 顺序就是附件顺序：参考图在前、待改的图在后
+function injectCode(files) {
+  const list = (files || []).map(f => `{b:${JSON.stringify(f.base64)},n:${JSON.stringify(f.name || 'image.png')},t:${JSON.stringify(f.type || 'image/png')}}`).join(',');
   return `(function(){
     var input = document.querySelector('input[type=file]');
     if (!input) return JSON.stringify({ok:false, why:'页面里没有文件输入口'});
-    var bin = atob(${JSON.stringify(base64)});
-    var u8 = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-    var f = new File([u8], 'ps_selection.png', {type:'image/png'});
+    var list = [${list}];
     var dt = new DataTransfer();
-    dt.items.add(f);
+    for (var k = 0; k < list.length; k++) {
+      var it = list[k];
+      var bin = atob(it.b);
+      var u8 = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      dt.items.add(new File([u8], it.n, {type: it.t}));
+    }
     input.files = dt.files;
     input.dispatchEvent(new Event('change', {bubbles:true}));
-    return JSON.stringify({ok:true, bytes:u8.length});
+    return JSON.stringify({ok:true, count:dt.files.length, bytes:list.map(function(x){return x.b.length})});
   })()`;
 }
 
@@ -74,23 +80,38 @@ async function pickFileChooser(target) {
   return backendNodeId;
 }
 
-// 把导出的图送进豆包的上传入口
-async function uploadImage(ex, wc) {
+// 把导出的图（和可选的参考图）送进豆包的上传入口
+// 顺序很关键：参考图先、待改的图后。豆包按附件顺序当成「第一张 / 第二张」
+async function uploadImage(ex, wc, ref) {
   const target = wc || findGuest();
   if (!target) throw new Error('豆包页面还没加载好');
 
+  const files = [];
+  if (ref && ref.base64) files.push({ base64: ref.base64, name: ref.name || 'reference.png', type: ref.type || 'image/png' });
+  files.push({ base64: ex.base64, name: 'ps_selection.png', type: 'image/png' });
+
   const has = await inPage('(function(){return !!document.querySelector(\'input[type=file]\')})()', target);
   if (has) {
-    const r = JSON.parse(await inPage(injectCode(ex.base64), target));
+    const r = JSON.parse(await inPage(injectCode(files), target));
     if (!r.ok) throw new Error('上传失败: ' + r.why);
-    log('uploaded(js) bytes=' + r.bytes);
-    return;
+    log('uploaded(js) count=' + r.count + ' bytes=' + JSON.stringify(r.bytes));
+    return r.count;
   }
 
   const backendNodeId = await pickFileChooser(target);
   try {
-    await target.debugger.sendCommand('DOM.setFileInputFiles', { files: [ex.png], backendNodeId });
-    log('uploaded(cdp) path=' + ex.png);
+    const paths = [ex.png];
+    if (ref && ref.base64) {
+      if (!ref.path) {
+        const p = path.join(bridge.ensureDir(), 'ref_' + Date.now().toString(36) + '.png');
+        fs.writeFileSync(p, Buffer.from(ref.base64, 'base64'));
+        ref.path = p;
+      }
+      paths.unshift(ref.path);
+    }
+    await target.debugger.sendCommand('DOM.setFileInputFiles', { files: paths, backendNodeId });
+    log('uploaded(cdp) paths=' + paths.join(','));
+    return paths.length;
   } finally {
     try { await target.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }); } catch (e) {}
     try { target.debugger.detach(); } catch (e) {}
@@ -98,18 +119,22 @@ async function uploadImage(ex, wc) {
 }
 
 // 等附件真正挂到输入区（出现 blob: 预览）
-async function waitAttachment(wc, timeoutMs) {
+async function waitAttachment(wc, expect, timeoutMs) {
+  const want = expect || 1;
   const started = Date.now();
+  let seen = 0;
   while (Date.now() - started < (timeoutMs || 25000)) {
-    const ok = await inPage(`(function(){
+    const n = await inPage(`(function(){
       var c = document.querySelector('[data-testid="chat_input"]');
-      if (!c) return false;
-      return !!c.querySelector('img[src^="blob:"]');
+      if (!c) return 0;
+      return c.querySelectorAll('img[src^="blob:"]').length;
     })()`, wc);
-    if (ok) return true;
+    seen = Number(n) || 0;
+    if (seen >= want) return seen;
     await sleep(500);
   }
-  return false;
+  // 只挂上了一部分也算失败：少一张参考图，出来的东西完全不是要的
+  throw new Error('只挂上 ' + seen + '/' + want + ' 张图，豆包没接收完整（可再点一次「执行」）');
 }
 
 // 填提示词
@@ -255,19 +280,41 @@ async function runFlow(opts) {
   const wc = findGuest();
   if (!wc) throw new Error('豆包页面不在');
 
+  // 参考图（可选）：拖进面板的那张「照着这个来」的图。
+  // 面板给的是本机文件路径（UXP 里把整张图 base64 塞 HTTP body 太重），这里读成 base64
+  let ref = null;
+  if (opts.ref && (opts.ref.base64 || opts.ref.path)) {
+    ref = Object.assign({}, opts.ref);
+    if (!ref.base64) {
+      const rp = String(ref.path);
+      const ext = path.extname(rp).toLowerCase();
+      if (!/^\.(png|jpe?g|webp|gif|bmp)$/.test(ext)) throw new Error('参考图格式不支持，用 png / jpg / webp');
+      let st = null;
+      try { st = fs.statSync(rp); } catch (e) { throw new Error('读不到参考图：' + rp); }
+      if (st.size > 24 * 1024 * 1024) throw new Error('参考图太大了（超过 24MB）');
+      ref.base64 = fs.readFileSync(rp).toString('base64');
+      ref.type = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/jpeg';
+      ref.name = ref.name || path.basename(rp);
+    }
+  }
+
   step('读取 PS 选区…');
   const ex = await bridge.exportSelection(opts.uploadScope || 'doc');
-  log('export scope=' + ex.scope + ' sel=' + ex.sel + ' rect=' + ex.rect + ' kb=' + Math.round(ex.base64.length / 1365));
+  log('export scope=' + ex.scope + ' sel=' + ex.sel + ' rect=' + ex.rect + ' kb=' + Math.round(ex.base64.length / 1365) + ' ref=' + (ref ? Math.round(ref.base64.length / 1365) + 'kb' : 'none'));
 
-  step('把选区图发到豆包…');
-  await uploadImage(ex, wc);
+  step(ref ? '把参考图和原图发给豆包…' : '把选区图发到豆包…');
+  await uploadImage(ex, wc, ref);
 
   step('等豆包接收图片…');
-  const attached = await waitAttachment(wc);
-  if (!attached) throw new Error('图片没能挂到豆包输入区（可能是登录态失效）');
+  const attached = await waitAttachment(wc, ref ? 2 : 1);
+  log('attached=' + attached);
 
   step('填写描述…');
-  await setPrompt(prompt || '按这个描述修改图片', wc);
+  // 两张图时必须交代顺序，否则豆包分不清哪张要改
+  const finalPrompt = ref
+    ? '第一张是参考图，第二张是要修改的图。' + (prompt || '照着第一张的质感来改第二张') + '（保持第二张图里的人不要换脸）'
+    : (prompt || '按这个描述修改图片');
+  await setPrompt(finalPrompt, wc);
 
   const before = await snapshotImages(wc);
   const beforeReply = await replyState(wc);

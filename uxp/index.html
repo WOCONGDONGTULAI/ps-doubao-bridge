@@ -20,6 +20,15 @@
   <div class="label">请写入描述词</div>
   <textarea id="prompt" placeholder="例如：把这块换成老木头纹理，保留原来的光影"></textarea>
 
+  <div class="label refk">参考图（可选）</div>
+  <div class="refbox" id="refBox">
+    <button class="refpick" id="btnRef">选一张参考图</button>
+    <div class="refitem" id="refItem">
+      <span class="refname" id="refName">reference.jpg</span>
+      <button class="refdel" id="btnRefDel">移除</button>
+    </div>
+  </div>
+
   <div class="label">贴回后</div>
   <select id="maskMode">
     <option value="clip">加图层蒙版 · 只保留选区内</option>
@@ -34,7 +43,7 @@
 
   <div class="foot" id="foot">
     <span id="footHint">矩形选框 → 写描述 → 执行</span>
-    <span class="ver" id="ver">v18</span>
+    <span class="ver" id="ver">v19</span>
   </div>
 
   <script src="main.js"></script>

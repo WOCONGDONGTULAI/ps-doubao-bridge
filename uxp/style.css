@@ -48,6 +48,33 @@ body { display: flex; flex-direction: column; padding: 10px 12px 8px 12px; }
 body.compact .toolrow { margin-bottom: 6px; }
 body.compact .fold { height: 22px; }
 
+/* ---- 参考图（可选）：喂一张「照着这个来」的图，跟原图一起发给豆包 ---- */
+.refbox { margin-bottom: 10px; }
+.refpick {
+  width: 100%; height: 26px; border-width: 1px; border-style: dashed;
+  border-color: #45484f; border-radius: 5px;
+  background-color: transparent; color: #9a9da5; font-size: 11px;
+}
+.refpick:hover { border-color: #5c6470; color: #d8dae0; }
+.refitem {
+  display: none; align-items: center; height: 26px;
+  padding: 0 8px; border-radius: 5px;
+  background-color: #26282c;
+}
+.refitem.on { display: flex; }
+.refname {
+  flex: 1; color: #d8dae0; font-size: 11px;
+  overflow: hidden; white-space: nowrap;
+}
+.refdel {
+  flex: 0 0 auto; height: 20px; padding: 0 8px; margin-left: 6px;
+  border-width: 0; border-radius: 4px;
+  background-color: #35373c; color: #b9bcc4; font-size: 10px;
+}
+.refdel:hover { background-color: #414349; color: #e6e7ea; }
+body.compact .refbox { margin-bottom: 8px; }
+body.compact .refk { display: none; }
+
 body.compact #btnShow,
 body.compact #btnPing,
 body.compact .label,

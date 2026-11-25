@@ -11,6 +11,11 @@ let lastLaunchTry = 0;
 
 const el = (id) => document.getElementById(id);
 
+// 参考图要用系统的「打开文件」框。uxp 模块拿不到就降级（参考图区提示不可用），
+// 不能让它把整个面板脚本带崩
+let lfs = null;
+try { lfs = require('uxp').storage.localFileSystem; } catch (e) { lfs = null; }
+
 let busy = false;
 let pollTimer = null;
 let pingTimer = null;
@@ -237,8 +242,9 @@ async function fileExists(p) {
 async function run() {
   if (busy) return;
   const prompt = el('prompt').value.trim();
-  if (!prompt) {
-    setStep('先写一句描述词');
+  // 只拖了参考图、没写描述也放行：后台会给一句默认的「照着第一张的感觉改」
+  if (!prompt && !refFile) {
+    setStep('先写一句描述词，或者选一张参考图');
     return;
   }
 
@@ -263,7 +269,9 @@ async function run() {
   setStep('正在发给后台…');
 
   try {
-    const r = await post('/run', { prompt, maskMode: el('maskMode').value });
+    const payload = { prompt, maskMode: el('maskMode').value };
+    if (refFile && refFile.path) payload.ref = { path: refFile.path, name: refFile.name };
+    const r = await post('/run', payload);
     if (!r.ok) throw new Error(r.error || '后台拒绝了这个任务');
     startPoll();
   } catch (e) {
@@ -358,12 +366,81 @@ function setCompact(on, save) {
   }
 }
 
+// ---------- 参考图 ----------
+// 用户把一张「照着这个来」的图丢进来，后台会把它和 PS 里的图一起发给豆包：
+// 第一张是参考图，第二张待修改。豆包按附件顺序理解，所以顺序不能反。
+let refFile = null;
+
+function renderRef() {
+  const picked = !!refFile;
+  const pick = el('btnRef');
+  const item = el('refItem');
+  if (pick) pick.style.display = picked ? 'none' : 'block';
+  if (item) {
+    item.className = picked ? 'refitem on' : 'refitem';
+    item.style.display = picked ? 'flex' : 'none';
+  }
+  if (picked) el('refName').textContent = refFile.name;
+}
+
+async function pickRef() {
+  if (!lfs) { setStep('这个 PS 版本的 UXP 不支持选文件，参考图暂时用不了'); return; }
+  try {
+    const f = await lfs.getFileForOpening({ types: ['png', 'jpg', 'jpeg', 'webp', 'gif'] });
+    if (!f) return;
+    refFile = { path: f.nativePath || f.url || '', name: f.name || 'reference' };
+    if (!refFile.path) {
+      refFile = null;
+      setStep('拿不到这个文件的路径，换一张试试');
+      renderRef();
+      return;
+    }
+    renderRef();
+    setStep('参考图已选：' + refFile.name + '（第一张是参考图，第二张是 PS 里的图）');
+  } catch (e) {
+    setStep('选参考图失败：' + errText(e));
+  }
+}
+
+function clearRef() {
+  refFile = null;
+  renderRef();
+  setStep('参考图已移除');
+}
+
+// UXP 能不能接住从 Finder 拖进来的文件，各版本不一样 —— 挂上试试，接不到就提示用按钮
+function bindRefDrop() {
+  const box = el('refBox');
+  if (!box) return;
+  ['dragenter', 'dragover'].forEach((t) => {
+    box.addEventListener(t, (e) => { try { e.preventDefault(); } catch (err) {} });
+  });
+  box.addEventListener('drop', (e) => {
+    try { e.preventDefault(); } catch (err) {}
+    try {
+      const dt = e.dataTransfer;
+      const f = dt && dt.files && dt.files[0];
+      const p = f && (f.nativePath || f.path);
+      if (!p) { setStep('拖进来的文件读不到路径，点上面那行按钮选一张'); return; }
+      refFile = { path: p, name: f.name || 'reference' };
+      renderRef();
+      setStep('参考图已选：' + refFile.name);
+    } catch (err) {
+      setStep('拖入失败，点按钮选一张');
+    }
+  });
+}
+
 // ---------- 初始化 ----------
 function init() {
   el('btnRun').addEventListener('click', run);
   el('btnPing').addEventListener('click', async () => { await ping(); });
   el('btnLaunch').addEventListener('click', launchBackend);
   el('btnShow').addEventListener('click', showBackend);
+  el('btnRef').addEventListener('click', pickRef);
+  el('btnRefDel').addEventListener('click', clearRef);
+  bindRefDrop();
+  renderRef();
   el('btnFold').addEventListener('click', () => {
     setCompact(document.body.className !== 'compact', true);
   });
@@ -396,7 +473,7 @@ function init() {
 
   // 面板一加载就报个到：后台日志里能看到「panel v16」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=18').catch(() => {});
+  fetch(BASE + '/hi?v=19').catch(() => {});
 }
 
 init();
