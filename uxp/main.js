@@ -290,6 +290,21 @@ function setCompact(on, save) {
   document.body.className = on ? 'compact' : '';
   el('btnFold').textContent = on ? '⌄' : '⌃';
   el('btnFold').title = on ? '展开' : '收起';
+
+  // 除了上面的 class，再直接控一遍 display ——
+  // UXP 对 `body.compact .label` 这类后代选择器支持得没那么稳，
+  // 收不起来就等于没做，所以这里不赌 CSS。
+  const labels = document.querySelectorAll('.label');
+  for (let i = 0; i < labels.length; i++) labels[i].style.display = on ? 'none' : '';
+  el('btnShow').style.display = on ? 'none' : 'inline-block';
+  el('btnPing').style.display = on ? 'none' : 'inline-block';
+  el('maskMode').style.display = on ? 'none' : '';
+  el('foot').style.display = on ? 'none' : '';
+  el('prompt').style.height = on ? '54px' : '96px';
+  el('prompt').style.marginBottom = on ? '8px' : '10px';
+  el('btnRun').style.height = on ? '28px' : '32px';
+  el('btnRun').style.marginBottom = on ? '8px' : '10px';
+
   if (save) {
     try { localStorage.setItem(FOLD_KEY, on ? '1' : '0'); } catch (e) {}
   }
