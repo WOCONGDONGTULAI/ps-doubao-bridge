@@ -129,8 +129,18 @@ reload 插件不够，改动的权限声明不会生效，表现为「代码改�
 **13. 别把不存在的候选路径也丢给 `openPath`**
 候选列表里放了个备用路径 `/Applications/AIDirect.app`（App 其实在 `~/Applications`）。旧代码不打筛就挨个试，结果把系统的「找不到文件」混进了错误汇总里，看起来像 App 装坏了。现在先用 `localFileSystem.getEntryWithUrl` 筛一遍，只试真实存在的路径；全都不存在就直说该把 App 放哪儿。
 
-**14. `.command` 脚本想当兜底，结果是死路**
-试过让面板去 `open` 一个 `StartAIDirect.command`（里面就一句 `open AIDirect.app`），想让终端代劳。实际会撞上两种拒绝：未签名的 `.command` 被 Gatekeeper 拦，或者沙箱里的进程被禁止「在终端中打开文稿」。而且它会弹一个终端窗口。已删。启动 app 只有 `openPath` 一条路。
+**14. `BrowserWindow` 不写 `show: false` 就是「启动即弹窗」**
+窗口在创建那一刻就自己显示，后面 `if (!SILENT) win.show()` 那套判断根本没机会生效。表现是「静默模式做了，但每次都弹」。必须构造时就 `show: false`，要显示时再调 `win.show()`。
+
+**15. 用 `open` 拉起 app 会触发一次 `activate`**
+`app.on('activate')` 本来是给「点 Dock 图标把窗口叫回来」用的，但 `open` 启动 app 时系统也会发一次 `activate`，于是窗口又被叫出来了 —— 静默启动失败的第二层原因。
+处理：记下 `readyAt`，激活发生在启动后 4 秒内的直接忽略。Dock 点击是之后才发生的，不受影响。
+
+**16. 连焦点都别抢：`open -g`**
+`open` 默认会把 app 激活到前台，菜单栏会跳成「AI 直联」。`open -g`（background）只启动不激活，菜单栏不动，用户正在看的窗口也不被打断。
+
+**17. `.command` 脚本想当兜底，结果是死路**
+试过让面板去 `open` 一个 `StartAIDirect.command`（里面就一句 `open AIDirect.app`），想让终端代劳。实际会撞上两种拒绝：未签名的 `.command` 被 Gatekeeper 拦，或者沙箱里的进程被禁止「在终端中打开文稿」。而且它会弹一个终端窗口。已删 —— 而且就算它能跑，也救不了「PS 拉不起外部 App」这个根本问题，最后还是回到 launchd 监听（见上文「随 PS 启动」）。
 
 ## 页面自动化（automation.js）
 

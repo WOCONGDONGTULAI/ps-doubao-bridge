@@ -14,6 +14,7 @@ const server = require('./server');
 const BRIDGE_DIR = bridge.BRIDGE_DIR;
 let win = null;
 let tray = null;
+let readyAt = 0;
 
 // 只允许一个实例：面板点「启动」可能重复拉起，两份同时跑会抢同一个端口和登录态
 if (!app.requestSingleInstanceLock()) {
@@ -81,6 +82,7 @@ if (!app.requestSingleInstanceLock()) {
     }
 
     // 给 PS 面板用的本地接口（127.0.0.1:17860）
+    readyAt = Date.now();
     server.start({
       showWindow: () => showMain(),
       quitApp: () => { app.isQuitting = true; app.quit(); },
@@ -183,6 +185,9 @@ if (!app.requestSingleInstanceLock()) {
       minHeight: 600,
       title: 'AI 直联',
       backgroundColor: '#141519',
+      // 关键：不写 show:false 的话窗口在创建时就自己弹出来，
+      // 后面「静默就不 show」的逻辑根本没机会生效
+      show: false,
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),
         contextIsolation: true,
@@ -233,5 +238,11 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', () => { app.isQuitting = true; });
 
   // 点 Dock 图标把窗口叫回来
-  app.on('activate', () => showMain());
+  // 点 Dock 图标把窗口叫回来。
+  // 但用 `open` 拉起 app 时系统也会发一次 activate —— 那一次必须忽略，
+  // 否则「静默启动」就变成了「启动就弹窗」。
+  app.on('activate', () => {
+    if (Date.now() - readyAt < 4000) return;
+    showMain();
+  });
 }
