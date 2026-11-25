@@ -108,6 +108,18 @@ async function doLaunch(manual) {
     return;
   }
 
+  // 先筛出真实存在的路径再试。
+  // 否则会把不存在的候选也 openPath 一遍，"找不到文件" 这种噪音就混进错误信息里，
+  // 让人误以为是 App 装坏了。
+  const existing = [];
+  for (const p of APP_CANDIDATES) {
+    if (await fileExists(p)) existing.push(p);
+  }
+  if (existing.length === 0) {
+    setStep('没找到 App：请确认 ~/Applications/AIDirect.app 存在（Finder 里显示为「AI直联」）');
+    return;
+  }
+
   let launched = false;
   const tried = [];
 
@@ -116,7 +128,7 @@ async function doLaunch(manual) {
   // Extension "" is not accepted。第二个参数是授权框里给用户看的说明文字。
   // （openExternal 用 file:// 打开 app 不行 —— 只会开一个 Finder 窗口，Adobe 官方也确认不支持）
   const NOTE = 'AI 直联需要在后台启动一个常驻服务（豆包网页 + 自动贴回），面板才能把改好的图送回 Photoshop';
-  for (const p of APP_CANDIDATES) {
+  for (const p of existing) {
     if (launched) break;
     try {
       const r = await shell.openPath(p, NOTE);
@@ -157,6 +169,20 @@ async function doLaunch(manual) {
 function errText(e) {
   if (!e) return '未知错误';
   return String(e.message || e.error || e).slice(0, 120);
+}
+
+// 查一个路径在不在。拿不到本地文件系统接口时按「存在」处理，
+// 让 openPath 自己去试，失败报错也更准。
+async function fileExists(p) {
+  try {
+    const fs = require('uxp').storage.localFileSystem;
+    await fs.getEntryWithUrl('file://' + p);
+    return true;
+  } catch (e) {
+    const msg = errText(e);
+    // 明确是「不存在」才算不存在；权限等其它问题不拦，交给 openPath
+    return !/not found|no such|ENOENT|不存在/i.test(msg);
+  }
 }
 
 // ---------- 执行 ----------

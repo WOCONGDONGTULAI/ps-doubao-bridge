@@ -126,6 +126,12 @@ Adobe 官方文档原话：「Add an empty string `""` when the plugin needs to 
 **12. 改完 manifest 必须 unload + load**
 reload 插件不够，改动的权限声明不会生效，表现为「代码改了但行为没变」。最省事的做法就是重启 PS。
 
+**13. 别把不存在的候选路径也丢给 `openPath`**
+候选列表里放了个备用路径 `/Applications/AIDirect.app`（App 其实在 `~/Applications`）。旧代码不打筛就挨个试，结果把系统的「找不到文件」混进了错误汇总里，看起来像 App 装坏了。现在先用 `localFileSystem.getEntryWithUrl` 筛一遍，只试真实存在的路径；全都不存在就直说该把 App 放哪儿。
+
+**14. `.command` 脚本想当兜底，结果是死路**
+试过让面板去 `open` 一个 `StartAIDirect.command`（里面就一句 `open AIDirect.app`），想让终端代劳。实际会撞上两种拒绝：未签名的 `.command` 被 Gatekeeper 拦，或者沙箱里的进程被禁止「在终端中打开文稿」。而且它会弹一个终端窗口。已删。启动 app 只有 `openPath` 一条路。
+
 ## 页面自动化（automation.js）
 
 豆包页面里用到的句柄，都是实测抓出来的：
