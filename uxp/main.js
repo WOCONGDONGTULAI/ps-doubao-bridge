@@ -496,6 +496,21 @@ function init() {
   };
   el('prompt').addEventListener('focus', () => diag('prompt focus'));
   el('prompt').addEventListener('blur', () => diag('prompt blur'));
+
+  // 输入态提示：UXP 的光标很淡，光靠光标分不清「到底有没有在输入」，
+  // 所以聚焦时整块变浅底深字 + 标签改成「正在输入…」，一眼能确认
+  const pl = el('promptLabel');
+  const plDefault = pl ? pl.textContent : '';
+  el('prompt').addEventListener('focus', () => {
+    if (!pl) return;
+    pl.textContent = '正在输入…（回车执行 · Shift+回车换行）';
+    pl.className = 'label on';
+  });
+  el('prompt').addEventListener('blur', () => {
+    if (!pl) return;
+    pl.textContent = plDefault;
+    pl.className = 'label';
+  });
   el('prompt').addEventListener('keydown', (e) => diag('prompt key=' + e.key));
   el('prompt').addEventListener('input', () => diag('prompt input len=' + el('prompt').value.length));
 
@@ -544,7 +559,7 @@ function init() {
 
   // 面板一加载就报个到：后台日志里能看到「panel v16」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=24').catch(() => {});
+  fetch(BASE + '/hi?v=25').catch(() => {});
 }
 
 init();
