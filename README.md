@@ -206,6 +206,11 @@ pgrep -fl "Electron Helper (Renderer)" | head -1
 
 判断面板到底加载了哪一版：打开面板后看 `grep '\[panel\]' /tmp/dy-app.log`，或者面板右下角 `vXX`。
 
+**27. UXP 里的输入光标是深色的，深底上等于没有**
+`<textarea>` 背景 `#141519`、文字浅色，看着没问题，但插入光标压根看不见 —— 用户边打边不确定自己写到哪了。`caret-color` 写了也未必生效（UXP 对它的支持不稳）。
+
+能落地的办法是**换底**：`:focus` 时整块改成浅底深字（`#e9ecf1` / `#11141a`）。光标的颜色不管是硬编码黑还是跟随 `color`，浅底上都必然看得见；顺带一眼就知道「现在在输入」。再配一条标签提示「正在输入…（回车执行 · Shift+回车换行）」，输入态就完全不含糊了。别忘了 `::placeholder` 也要跟着改深，否则白字印白底。
+
 ## 页面自动化（automation.js）
 
 豆包页面里用到的句柄，都是实测抓出来的：
@@ -324,14 +329,14 @@ sh install.sh          # 或者双击 install.command
 `build.sh` 一条命令出分发包，不需要 electron-builder / electron-packager：
 
 ```bash
-sh build.sh 24        # 参数是版本号，跟 Release tag 对齐
+sh build.sh 25        # 参数是版本号，跟 Release tag 对齐
 ```
 
 产物在 `dist/`：
 
 ```
 dist/AIDirect.app                     280MB   可直接双击
-dist/AIDirect-24-mac-arm64.zip        129MB   带 install.sh 的完整分发包
+dist/AIDirect-25-mac-arm64.zip        128MB   带 install.sh 的完整分发包
 ```
 
 做的事：拿 `node_modules/electron/dist/Electron.app` 当底座 → 换可执行名 `Electron` → `AIDirect`（活动监视器里显示的就是 `AIDirect`，不再是 `Electron`）→ 写 Info.plist（`CFBundleDisplayName=AI直联`、`LSUIElement=true` 从系统层面不进 Dock）→ 换图标 → 把代码放进 `Contents/Resources/app` → ad-hoc 重签 → `ditto` 压缩。
