@@ -194,6 +194,18 @@ pgrep -fl "Electron Helper (Renderer)" | head -1
 
 另外自定 `--xxx` 参数直接传给 Electron 二进制会报 `bad option: --xxx` 然后退出，临时调试开关别用命令行参数，改成硬编码一个常量更省事。
 
+**26. 面板别抢键盘：跑完不能 focus 回描述框**
+之前为了让「跑完能接着改一句话」，`setRunning(false)` 里 `prompt.focus()`。结果用户的真实操作是：出图后直接按 `B` / `V` / 空格切 PS 工具 —— 按键全进了面板，日志里清晰可见 `prompt focus` 紧跟 `input len=0`，写好的描述词被一格一格删光。
+
+正确做法（v24）：
+
+- 开跑、跑完都调用 `releaseFocus()`：先 `activeElement.blur()`，再 `app.bringToFront()` 把键盘交回 Photoshop 主窗口（只 blur 不够，面板窗口仍是 key window，PS 快捷键照样进不来）
+- 面板里点在描述框以外的地方 → 主动 `blur()`，不会出现「没点输入框却在输入」
+- 面板打开时清一次焦点，别带着输入态进来
+- 描述词顺手存 `localStorage`（`doubaoPromptDraft`），被误触清空/重载面板都还在
+
+判断面板到底加载了哪一版：打开面板后看 `grep '\[panel\]' /tmp/dy-app.log`，或者面板右下角 `vXX`。
+
 ## 页面自动化（automation.js）
 
 豆包页面里用到的句柄，都是实测抓出来的：
@@ -312,14 +324,14 @@ sh install.sh          # 或者双击 install.command
 `build.sh` 一条命令出分发包，不需要 electron-builder / electron-packager：
 
 ```bash
-sh build.sh 23        # 参数是版本号，跟 Release tag 对齐
+sh build.sh 24        # 参数是版本号，跟 Release tag 对齐
 ```
 
 产物在 `dist/`：
 
 ```
 dist/AIDirect.app                     280MB   可直接双击
-dist/AIDirect-23-mac-arm64.zip        128MB   带 install.sh 的完整分发包
+dist/AIDirect-24-mac-arm64.zip        129MB   带 install.sh 的完整分发包
 ```
 
 做的事：拿 `node_modules/electron/dist/Electron.app` 当底座 → 换可执行名 `Electron` → `AIDirect`（活动监视器里显示的就是 `AIDirect`，不再是 `Electron`）→ 写 Info.plist（`CFBundleDisplayName=AI直联`、`LSUIElement=true` 从系统层面不进 Dock）→ 换图标 → 把代码放进 `Contents/Resources/app` → ad-hoc 重签 → `ditto` 压缩。
