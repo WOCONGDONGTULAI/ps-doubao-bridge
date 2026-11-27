@@ -35,19 +35,36 @@ function setBar(kind) {
   f.className = 'fill' + (kind ? ' ' + kind : '');
 }
 
+// 把键盘还给 Photoshop。
+// 踩过的坑：跑完自动 focus 回描述框，用户接着按 B / V / 空格想切 PS 工具，
+// 按键全打进面板里 —— 日志里 focus 之后紧跟一条 input len=0，描述词直接被删光。
+// 所以：面板永远不主动抢焦点，只有用户自己点描述框才进入输入态。
+function releaseFocus() {
+  try {
+    const a = document.activeElement;
+    if (a && a !== document.body && typeof a.blur === 'function') a.blur();
+  } catch (e) {}
+  // 只 blur 还不够：面板窗口仍然是 key window，PS 的快捷键照样进不来。
+  // 把 Photoshop 主窗口提到前台，键盘才会回到画布。
+  try {
+    const ps = require('photoshop');
+    if (ps && ps.app && typeof ps.app.bringToFront === 'function') ps.app.bringToFront();
+  } catch (e) {}
+}
+
 function setRunning(on) {
   busy = on;
   const b = el('btnRun');
   b.textContent = on ? '执行中…' : '执行';
   b.disabled = on;
   // 描述框全程保持可编辑：执行完要能接着改一句话再跑，不能变成死框。
-  // UXP 里任务结束后焦点常留在别处（后台窗口抢走了），所以主动夺回来
+  // 但可编辑 ≠ 抢焦点：开跑和跑完都把键盘交回 PS，别在输入框里卡着。
   const t = el('prompt');
   if (t) {
     t.disabled = false;
     t.readOnly = false;
-    if (!on) setTimeout(() => { try { t.focus(); } catch (e) {} }, 150);
   }
+  releaseFocus();
 }
 
 async function get(path) {
@@ -490,12 +507,44 @@ function init() {
     }
   });
 
+  // 点面板里别的地方（按钮、空白、下拉）就把描述框的键盘交出去：
+  // 有人会觉得「没点输入框却在输入」，实际是焦点一直留在框里
+  document.addEventListener('click', (e) => {
+    const t = e.target;
+    if (t && (t.id === 'prompt' || (t.closest && t.closest('#prompt')))) return;
+    try { if (document.activeElement === el('prompt')) el('prompt').blur(); } catch (err) {}
+  }, true);
+
+  // 面板刚打开时也别带着焦点进来：先清一次，键盘留在 PS
+  setTimeout(() => {
+    try {
+      const a = document.activeElement;
+      if (a && a !== document.body && typeof a.blur === 'function') a.blur();
+    } catch (e) {}
+  }, 400);
+
+  // 描述词存一份：万一被误触清空、或者 PS 重启面板重载，写好的话不用重打
+  const PROMPT_KEY = 'doubaoPromptDraft';
+  let savePromptT = null;
+  el('prompt').addEventListener('input', () => {
+    clearTimeout(savePromptT);
+    savePromptT = setTimeout(() => {
+      try { localStorage.setItem(PROMPT_KEY, el('prompt').value); } catch (e) {}
+    }, 400);
+  });
+  try {
+    if (!el('prompt').value) {
+      const draft = localStorage.getItem(PROMPT_KEY);
+      if (draft) el('prompt').value = draft;
+    }
+  } catch (e) {}
+
   ping();
   pingTimer = setInterval(() => { if (!busy) ping(); }, 6000);
 
   // 面板一加载就报个到：后台日志里能看到「panel v16」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=20').catch(() => {});
+  fetch(BASE + '/hi?v=24').catch(() => {});
 }
 
 init();
