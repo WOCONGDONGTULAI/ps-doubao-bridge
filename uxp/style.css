@@ -90,10 +90,26 @@ body.compact .primary { height: 28px; margin-bottom: 8px; font-size: 12px; }
 
 textarea {
   height: 96px; border-radius: 8px; border: 1px solid #2c2e33; background-color: #141519;
-  color: #e6e7ea; padding: 8px; font-size: 12px; margin-bottom: 10px;
+  color: #e6e7ea; padding: 8px; font-size: 13px; line-height: 1.5; margin-bottom: 10px;
   font-family: -apple-system, "PingFang SC", sans-serif;
+  /* UXP 的插入光标默认用深色画，深底上等于隐形 —— 显式指定一次，支持就生效 */
+  caret-color: #11141a;
 }
-textarea:focus { border-color: #4a6cf7; }
+
+/* 聚焦时整块变浅底深字：光标是深色的，浅底上必然看得见；
+   顺便一眼就知道「现在在输入」，不会再有「不知道写到哪了」 */
+textarea:focus {
+  border-color: #4a6cf7;
+  background-color: #e9ecf1;
+  color: #11141a;
+}
+
+/* 输入态的提示文字 */
+.label.on { color: #8ea2ff; }
+
+/* 聚焦变成浅底之后，占位文字也要跟着变深，不然白字印白底 */
+textarea::placeholder { color: #6f747e; }
+textarea:focus::placeholder { color: #8d929c; }
 
 select {
   height: 28px; border-radius: 8px; border: 1px solid #2c2e33; background-color: #141519;
