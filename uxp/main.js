@@ -55,8 +55,11 @@ function releaseFocus() {
 function setRunning(on) {
   busy = on;
   const b = el('btnRun');
-  b.textContent = on ? '执行中…' : '执行';
-  b.disabled = on;
+  // 执行中这个按钮就是「取消」，而且必须能点 ——
+  // 一旦 disable，任务卡住时面板里就再没有任何出口，只能重启
+  b.textContent = on ? '取消' : '执行';
+  b.className = 'primary' + (on ? ' cancel' : '');
+  b.disabled = false;
   // 描述框全程保持可编辑：执行完要能接着改一句话再跑，不能变成死框。
   // 但可编辑 ≠ 抢焦点：开跑和跑完都把键盘交回 PS，别在输入框里卡着。
   const t = el('prompt');
@@ -263,7 +266,18 @@ async function fileExists(p) {
   }
 }
 
-// ---------- 执行 ----------
+// ---------- 执行 / 取消 / 重试 ----------
+// 上次发出去的参数：失败或取消后「重试」直接原样重发，不用再点一遍执行
+let lastPayload = null;
+
+function buildPayload(prompt) {
+  // uploadScope=auto：PS 里框了矩形选框就只改框住那块，没框就改整幅。
+  // 这个判断得由 PS 侧的脚本做（面板这边读不到选区边界）
+  const payload = { prompt: prompt, maskMode: el('maskMode').value, uploadScope: 'auto' };
+  if (refFile && refFile.path) payload.ref = { path: refFile.path, name: refFile.name };
+  return payload;
+}
+
 async function run() {
   if (busy) return;
   const prompt = el('prompt').value.trim();
@@ -289,15 +303,25 @@ async function run() {
     return;
   }
 
+  // 后台如果还认为上一单在跑（比如面板重开过），先取消掉，否则会被拒
+  if (st.busy) {
+    setStep('先把上一单取消…');
+    try { await post('/cancel', {}); } catch (e) {}
+  }
+
+  await fire(buildPayload(prompt));
+}
+
+// 真正把任务发给后台。retry 也走这里，只是参数用上次那份
+async function fire(payload) {
+  lastPayload = payload;
+  showRetry(false);
   setRunning(true);
   setBar('run');
   setStep('正在发给后台…');
-
+  lastStepText = '';
+  lastStepAt = Date.now();
   try {
-    // uploadScope=auto：PS 里框了矩形选框就只改框住那块，没框就改整幅。
-    // 这个判断得由 PS 侧的脚本做（面板这边读不到选区边界）
-    const payload = { prompt, maskMode: el('maskMode').value, uploadScope: 'auto' };
-    if (refFile && refFile.path) payload.ref = { path: refFile.path, name: refFile.name };
     const r = await post('/run', payload);
     if (!r.ok) throw new Error(r.error || '后台拒绝了这个任务');
     startPoll();
@@ -306,10 +330,67 @@ async function run() {
   }
 }
 
+async function retry() {
+  if (busy) return;
+  if (!lastPayload) {
+    setStep('没有可重试的任务，点「执行」重新来一次');
+    return;
+  }
+  const st = await get('/ping').catch(() => null);
+  if (!st) {
+    setStep('后台没启动，先点上面的「启动」');
+    setLaunchVisible(true);
+    return;
+  }
+  if (st.busy) { try { await post('/cancel', {}); } catch (e) {} }
+  setStep('重试上一单…');
+  await fire(lastPayload);
+}
+
+// 取消：后台会立刻把状态复位，不等底层流程自己醒。
+// 即使这个请求发不出去，面板本地也必须解锁 —— 否则又回到「只能重启」
+async function cancel() {
+  if (!busy) return;
+  setStep('正在取消…');
+  let r = null;
+  try { r = await post('/cancel', {}); } catch (e) { r = null; }
+
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  setRunning(false);
+
+  // cancelled=false：后台那边其实早就跑完了，只是面板还没收到结果。
+  // 这时候别谎报「已取消」，把真实结果取回来显示
+  if (r && r.ok && r.cancelled === false) {
+    try {
+      const s = await get('/state');
+      if (s && s.done) { applyState(s); return; }
+    } catch (e) {}
+  }
+
+  setBar('fail');
+  if (r && r.ok) {
+    setStep('已取消 · 可点「重试」或重新执行');
+  } else {
+    setStep('已取消（后台没回应，若还卡着点「执行」重来一次）');
+  }
+  showRetry(true);
+}
+
+function showRetry(on) {
+  const b = el('btnRetry');
+  if (!b) return;
+  b.className = on ? 'retry on' : 'retry';
+}
+
 function startPoll() {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(tick, 700);
 }
+
+// 卡住感知：后台若真挂死了，step 就不会再变。
+// 面板自己计时，超过 90 秒没有任何变化就在状态行上明说「可取消」
+let lastStepText = '';
+let lastStepAt = 0;
 
 async function tick() {
   let s = null;
@@ -319,7 +400,15 @@ async function tick() {
     return;
   }
 
-  if (s.step) setStep(s.step);
+  if (s.step) {
+    if (s.step !== lastStepText) {
+      lastStepText = s.step;
+      lastStepAt = Date.now();
+      setStep(s.step);
+    } else if (s.running && Date.now() - lastStepAt > 90000) {
+      setStep(s.step + '\n久没动静了，可点「取消」');
+    }
+  }
 
   if (s.running) {
     if (!busy) setRunning(true);
@@ -331,6 +420,11 @@ async function tick() {
   clearInterval(pollTimer);
   pollTimer = null;
 
+  applyState(s);
+}
+
+// 把后台的最终状态画到面板上。tick 和「取消」都会用到
+function applyState(s) {
   if (s.success && s.result) {
     setBar('done');
     const r = s.result;
@@ -340,6 +434,7 @@ async function tick() {
     const m = r.hasMask === 1 ? '已加蒙版' : '';
     setStep(['完成', scope, m].filter(Boolean).join(' · '));
     setRunning(false);
+    showRetry(false);
   } else {
     fail(s.error || '执行失败');
   }
@@ -349,6 +444,8 @@ function fail(msg) {
   setRunning(false);
   setBar('fail');
   setStep(msg);
+  // 失败之后一定要给一条重来一次的路：不用重写描述、不用重新框选
+  showRetry(true);
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
 }
 
@@ -387,8 +484,14 @@ function setCompact(on, save) {
   if (on) syncShowBtn();
   el('prompt').style.height = on ? '54px' : '96px';
   el('prompt').style.marginBottom = on ? '8px' : '10px';
+  // 执行/重试这一行的间距挂在外层，按钮本身不留 margin，
+  // 否则收起时会被内联样式撑出一条空缝
+  const rr = document.querySelector('.runrow');
+  if (rr) rr.style.marginBottom = on ? '8px' : '10px';
   el('btnRun').style.height = on ? '28px' : '32px';
-  el('btnRun').style.marginBottom = on ? '8px' : '10px';
+  el('btnRun').style.marginBottom = '0';
+  const rb = el('btnRetry');
+  if (rb) rb.style.height = on ? '28px' : '32px';
 
   if (save) {
     try { localStorage.setItem(FOLD_KEY, on ? '1' : '0'); } catch (e) {}
@@ -462,7 +565,12 @@ function bindRefDrop() {
 
 // ---------- 初始化 ----------
 function init() {
-  el('btnRun').addEventListener('click', run);
+  // 一个按钮两种身份：空闲时「执行」，执行中「取消」
+  el('btnRun').addEventListener('click', () => {
+    if (busy) cancel();
+    else run();
+  });
+  el('btnRetry').addEventListener('click', retry);
   el('btnPing').addEventListener('click', async () => { await ping(); });
   el('btnLaunch').addEventListener('click', launchBackend);
   el('btnShow').addEventListener('click', showBackend);
@@ -563,7 +671,7 @@ function init() {
 
   // 面板一加载就报个到：后台日志里能看到「panel v16」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=26').catch(() => {});
+  fetch(BASE + '/hi?v=27').catch(() => {});
 }
 
 init();

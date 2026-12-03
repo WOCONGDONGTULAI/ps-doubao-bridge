@@ -84,6 +84,8 @@ body.compact #maskMode,
 body.compact .foot { display: none; }
 body.compact textarea { height: 54px; margin-bottom: 8px; }
 body.compact .primary { height: 28px; margin-bottom: 8px; font-size: 12px; }
+body.compact .runrow { margin-bottom: 8px; }
+body.compact .retry { height: 28px; }
 
 /* ---- 表单 ---- */
 .label { color: #9a9da5; font-size: 11px; margin-bottom: 5px; }
@@ -116,12 +118,30 @@ select {
   color: #e6e7ea; padding: 0 8px; font-size: 11px; margin-bottom: 12px;
 }
 
+/* 执行 / 重试 同一行：「重试」只在失败或取消后出现，
+   常驻会白占一行高度，而面板本来就不高 */
+.runrow { display: flex; margin-bottom: 10px; flex-shrink: 0; }
+.runrow .primary { flex: 1; margin-bottom: 0; }
+
 .primary {
   height: 32px; border-radius: 8px; border-width: 0; background-color: #4a6cf7;
   color: #ffffff; font-size: 13px; font-weight: 600; margin-bottom: 10px;
 }
 .primary:hover { background-color: #5b7bff; }
 .primary:disabled { background-color: #33363d; color: #7c7f87; }
+
+/* 执行中主按钮就是「取消」：一定要能点 —— 按钮 disabled 的话，
+   任务一旦卡住用户就没有任何出口，只能重启 */
+.primary.cancel { background-color: #3d2427; color: #ff6b5e; }
+.primary.cancel:hover { background-color: #4d2d31; }
+
+.retry {
+  display: none; flex: 0 0 62px; height: 32px; margin-left: 8px;
+  border-radius: 8px; border-width: 0;
+  background-color: #2f3238; color: #d8dae0; font-size: 12px; font-weight: 600;
+}
+.retry:hover { background-color: #3a3d44; }
+.retry.on { display: flex; align-items: center; justify-content: center; }
 
 /* ---- 进度 ---- */
 .progress { height: 3px; border-radius: 2px; background-color: #2a2c31; overflow: hidden; margin-bottom: 6px; }

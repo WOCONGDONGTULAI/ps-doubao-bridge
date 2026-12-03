@@ -8,6 +8,13 @@ const bridge = require('./ps/bridge');
 
 const PORT = 17860;
 
+// 单任务硬上限：真跑完一单通常 20～40 秒，等豆包最久 5 分钟。
+// 超过 8 分钟还没收尾，肯定是哪一步挂死了 —— 这时必须把状态强行复位，
+// 否则面板会永远停在「执行中…」，只能重启才能再干活。
+const HARD_TIMEOUT = 8 * 60 * 1000;
+// 多久没有任何进度更新，就认为上一单已经死了，允许新任务直接覆盖它
+const STALE_RESET = 3 * 60 * 1000;
+
 const state = {
   taskId: null,
   step: '',
@@ -17,7 +24,43 @@ const state = {
   error: null,
   result: null,
   startedAt: 0,
+  updatedAt: 0,
 };
+
+// 正在跑的那一单的「取消开关」。流程在每个步骤边界看它一眼，
+// 置 true 之后就自己收场，不再往用户画布上贴东西
+let currentAbort = null;
+
+function setStep(m) {
+  state.step = m;
+  state.updatedAt = Date.now();
+}
+
+// 收尾。taskId 守卫很关键：取消或超时之后旧流程还挂在某个 await 上，
+// 它醒来时不能再回写状态，否则新任务会被上一单的结局覆盖
+function finish(taskId, ok, err, result) {
+  if (state.taskId !== taskId) {
+    // 已经取消或已被新任务接管：旧流程醒来后只记一笔，绝不动当前状态
+    if (err) log('旧流程收尾（已忽略）: ' + err);
+    return;
+  }
+  state.running = false;
+  state.done = true;
+  state.success = !!ok;
+  state.error = ok ? null : (err || '未知错误');
+  state.result = ok ? result : null;
+  state.step = ok ? '已贴回 PS' : (err === '已取消' ? '已取消' : '失败');
+  state.updatedAt = Date.now();
+  log('finish ' + (ok ? 'ok' : 'fail') + ' task=' + taskId + (ok ? '' : ' err=' + err));
+  if (currentAbort) currentAbort.cancelled = true;
+  currentAbort = null;
+}
+
+function log(msg) {
+  try {
+    fs.appendFileSync('/tmp/dy-app.log', `[${new Date().toISOString()}] [srv] ${msg}\n`);
+  } catch (e) {}
+}
 
 function cors(res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -82,17 +125,44 @@ let showWin = () => {};
 let hideWin = () => {};
 let quitApp = () => {};
 
-function startRun(payload) {  if (state.running) return { ok: false, error: '上一单还在跑，等它完成' };
+function startRun(payload) {
+  // 上一单还在跑：正常情况下让用户先取消；但如果它已经几分钟没有任何进度，
+  // 那就是挂死了 —— 直接复位放行，别让用户去重启 Photoshop
+  if (state.running) {
+    const stale = Date.now() - (state.updatedAt || state.startedAt || 0);
+    if (stale < STALE_RESET) {
+      return { ok: false, error: '上一单还在跑，先点「取消」再执行' };
+    }
+    log('watchdog: 上一单 ' + Math.round(stale / 1000) + 's 没进度，强制复位');
+    if (currentAbort) currentAbort.cancelled = true;
+    state.running = false;
+    state.done = true;
+    state.success = false;
+    state.error = '上一单卡住了，已自动复位';
+    // taskId 不动：旧流程醒来时会被 finish 的 taskId 守卫挡住，不会污染新任务
+    currentAbort = null;
+  }
 
   const taskId = 'p' + Date.now().toString(36);
+  const run = { cancelled: false };
+  currentAbort = run;
+
   state.taskId = taskId;
   state.running = true;
   state.done = false;
   state.success = false;
   state.error = null;
   state.result = null;
-  state.step = '准备中…';
   state.startedAt = Date.now();
+  setStep('准备中…');
+
+  const guard = setTimeout(() => {
+    if (state.taskId === taskId && state.running) {
+      log('watchdog: 任务超过 ' + Math.round(HARD_TIMEOUT / 60000) + ' 分钟，强制收尾');
+      run.cancelled = true;
+      finish(taskId, false, '任务超时（已等 ' + Math.round(HARD_TIMEOUT / 60000) + ' 分钟），可点「重试」');
+    }
+  }, HARD_TIMEOUT);
 
   (async () => {
     try {
@@ -101,22 +171,42 @@ function startRun(payload) {  if (state.running) return { ok: false, error: '上
         maskMode: payload.maskMode,
         uploadScope: payload.uploadScope,
         ref: payload.ref,
-        onStep: (m) => { state.step = m; },
+        // 进度只写给「还是自己这一单」的状态，避免旧流程污染新任务
+        onStep: (m) => { if (state.taskId === taskId) setStep(m); },
+        shouldAbort: () => run.cancelled,
       });
-      state.result = r;
-      state.success = true;
-      state.step = '已贴回 PS';
+      finish(taskId, true, null, r);
     } catch (e) {
-      state.error = e && e.message ? e.message : String(e);
-      state.success = false;
-      state.step = '失败';
+      const msg = e && e.message ? e.message : String(e);
+      // 用户点了取消：这不是故障，别当成错误吓人
+      finish(taskId, false, e && e.aborted ? '已取消' : msg);
     } finally {
-      state.running = false;
-      state.done = true;
+      clearTimeout(guard);
     }
   })();
 
   return { ok: true, taskId };
+}
+
+// 取消：立刻把面板解放出来（不等流程自己醒），同时通知流程收手
+function cancelRun() {
+  const wasRunning = state.running;
+  const tid = state.taskId;
+  if (currentAbort) currentAbort.cancelled = true;
+  if (wasRunning) {
+    log('cancel requested task=' + tid);
+    finish(tid, false, '已取消');
+    // 清掉 taskId：底层流程可能还挂在某个 await 上，它醒来时不能再改写结局
+    state.taskId = null;
+  } else {
+    state.done = true;
+    state.running = false;
+    state.success = false;
+    state.error = '已取消';
+    state.step = '已取消';
+    state.updatedAt = Date.now();
+  }
+  return { ok: true, cancelled: wasRunning };
 }
 
 function handler(req, res) {
@@ -165,6 +255,12 @@ function handler(req, res) {
       }
       send(res, 200, startRun(body));
     });
+  }
+
+  // 取消：面板上「执行」在执行中会变成「取消」。
+  // 立刻复位状态，不等底层流程醒过来 —— 否则用户还得再等一次超时
+  if (url.pathname === '/cancel' && req.method === 'POST') {
+    return send(res, 200, cancelRun());
   }
 
   // 优雅退出：走 app.quit() 让 Chromium 把 cookie/登录态落盘，

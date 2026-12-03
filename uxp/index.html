@@ -37,14 +37,17 @@
     <option value="none">不加蒙版</option>
   </select>
 
-  <button id="btnRun" class="primary">执行</button>
+  <div class="runrow">
+    <button id="btnRun" class="primary">执行</button>
+    <button id="btnRetry" class="retry">重试</button>
+  </div>
 
   <div class="progress" id="progress"><div class="fill" id="fill"></div></div>
   <div class="step" id="step">等待指令</div>
 
   <div class="foot" id="foot">
     <span id="footHint">框住哪就只改哪 · 不框就是整幅</span>
-    <span class="ver" id="ver">v26</span>
+    <span class="ver" id="ver">v27</span>
   </div>
 
   <script src="main.js"></script>

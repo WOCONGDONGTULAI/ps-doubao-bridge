@@ -14,15 +14,41 @@ function log(...args) {
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+// 用户点了「取消」不算故障，流程按这个错误体面收场（面板会显示「已取消」而不是报错）
+function abortError() {
+  const e = new Error('已取消');
+  e.aborted = true;
+  return e;
+}
+
 function findGuest() {
   return webContents.getAllWebContents().find(w => w.getType() === 'webview' && /doubao\.com/.test(w.getURL()));
 }
 
 // 在豆包页面里跑一段代码
-async function inPage(code, wc) {
+//
+// 必须带超时。踩过的坑：豆包页面一旦被系统文件框挡住、或者渲染进程假死，
+// executeJavaScript 会永远不 resolve 也永远不 reject —— 调用方就卡在 await 上，
+// 整个任务停在「等豆包出图…」，进度条不动、状态不复位，只能重启才能再干活。
+// 页面偶尔慢半拍是正常的，所以超时给到 20s，比人眼能忍受的久，比永久挂死短。
+const PAGE_TIMEOUT = 20000;
+
+function withTimeout(promise, ms, msg) {
+  let timer = null;
+  const guard = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(msg)), ms);
+  });
+  return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
+}
+
+async function inPage(code, wc, timeoutMs) {
   const target = wc || findGuest();
   if (!target) throw new Error('豆包页面还没加载好');
-  return target.executeJavaScript(code, true);
+  return withTimeout(
+    target.executeJavaScript(code, true),
+    timeoutMs || PAGE_TIMEOUT,
+    '豆包页面没响应（可能被弹窗挡住或页面卡死，可点「取消」后重试）'
+  );
 }
 
 // 把图片写成 File 塞进 page 里已有的 input[type=file]
@@ -124,17 +150,22 @@ async function waitAttachment(wc, expect, timeoutMs) {
   const started = Date.now();
   let seen = 0;
   while (Date.now() - started < (timeoutMs || 25000)) {
-    const n = await inPage(`(function(){
-      var c = document.querySelector('[data-testid="chat_input"]');
-      if (!c) return 0;
-      return c.querySelectorAll('img[src^="blob:"]').length;
-    })()`, wc);
-    seen = Number(n) || 0;
+    try {
+      const n = await inPage(`(function(){
+        var c = document.querySelector('[data-testid="chat_input"]');
+        if (!c) return 0;
+        return c.querySelectorAll('img[src^="blob:"]').length;
+      })()`, wc);
+      seen = Number(n) || 0;
+    } catch (e) {
+      // 页面短暂无响应不该直接判失败，下一轮再看
+      if (e && e.aborted) throw e;
+    }
     if (seen >= want) return seen;
     await sleep(500);
   }
   // 只挂上了一部分也算失败：少一张参考图，出来的东西完全不是要的
-  throw new Error('只挂上 ' + seen + '/' + want + ' 张图，豆包没接收完整（可再点一次「执行」）');
+  throw new Error('只挂上 ' + seen + '/' + want + ' 张图，豆包没接收完整（点「重试」再发一次）');
 }
 
 // 填提示词
@@ -199,7 +230,7 @@ async function replyState(wc) {
   try { return JSON.parse(raw); } catch (e) { return { count: 0, last: '' }; }
 }
 
-async function waitResult(wc, before, beforeReply, timeoutMs, onTick) {
+async function waitResult(wc, before, beforeReply, timeoutMs, onTick, shouldAbort) {
   const limit = timeoutMs || RESULT_TIMEOUT;
   const seen = new Set(before || []);
   const base = beforeReply || { count: 0, last: '' };
@@ -208,33 +239,50 @@ async function waitResult(wc, before, beforeReply, timeoutMs, onTick) {
   let stable = 0;
   let tick = 0;
   let lastReport = 0;
+  let readFails = 0;
 
   while (Date.now() - started < limit) {
+    if (shouldAbort && shouldAbort()) throw abortError();
     const sec = Math.round((Date.now() - started) / 1000);
     // 等待期间把已等秒数打到面板上：进度条不动的时候，用户不知道该不该继续等
     if (onTick && sec - lastReport >= 5) {
       lastReport = sec;
       try { onTick(sec); } catch (e) {}
     }
-    const raw = await inPage(`(function(){
-      var imgs = [].slice.call(document.querySelectorAll('img')).filter(function(i){return /rc_gen_image/.test(i.src||'') && i.naturalWidth >= 256;});
-      var boxes = document.querySelectorAll('[data-testid="message_text_content"]');
-      var last = boxes.length ? (boxes[boxes.length-1].innerText||'').replace(/\\s+/g,' ').trim() : '';
-      var tail = (document.body.innerText||'').replace(/\\s+/g,' ');
-      return JSON.stringify({
-        urls: imgs.map(function(i){return i.src;}),
-        count: boxes.length,
-        reply: last.slice(0, 80),
-        generating: /正在生成|生成中|正在绘制|正在创作/.test(tail.slice(-260))
-      });
-    })()`, wc);
-    const d = JSON.parse(raw);
+
+    // 单次读不到页面不等于失败：页面偶尔会短时间无响应。
+    // 但也不能让异常冲出去 —— 那样等于把「等图」变成「立刻失败」。
+    // 连续读不到才真报错（这时页面多半已经挂了）
+    let d = null;
+    try {
+      const raw = await inPage(`(function(){
+        var imgs = [].slice.call(document.querySelectorAll('img')).filter(function(i){return /rc_gen_image/.test(i.src||'') && i.naturalWidth >= 256;});
+        var boxes = document.querySelectorAll('[data-testid="message_text_content"]');
+        var last = boxes.length ? (boxes[boxes.length-1].innerText||'').replace(/\\s+/g,' ').trim() : '';
+        var tail = (document.body.innerText||'').replace(/\\s+/g,' ');
+        return JSON.stringify({
+          urls: imgs.map(function(i){return i.src;}),
+          count: boxes.length,
+          reply: last.slice(0, 80),
+          generating: /正在生成|生成中|正在绘制|正在创作/.test(tail.slice(-260))
+        });
+      })()`, wc);
+      d = JSON.parse(raw);
+      readFails = 0;
+    } catch (e) {
+      if (e && e.aborted) throw e;
+      readFails += 1;
+      log('waitResult 读取页面失败 ' + readFails + ' 次: ' + (e && e.message));
+      if (readFails >= 3) throw new Error('豆包页面连续 ' + readFails + ' 次没响应，已停在这里（可点「重试」，仍不行就把「豆包」窗口打开看一眼）');
+      await sleep(1500);
+      continue;
+    }
 
     // 豆包自己报错了：新冒出来的消息、很短、命中错误话术 → 直接失败，别耗着
     // 只比 count 不比文字：豆包每次的错误文案一模一样，重试时会因为文本相同而被漏判
     if (d.count > base.count && d.reply && d.reply.length < 80 && ERR_RE.test(d.reply)) {
       log('doubao error bubble: ' + d.reply);
-      throw new Error('豆包返回：' + d.reply + '（再点一次「执行」重试）');
+      throw new Error('豆包返回：' + d.reply + '（点「重试」再发一次）');
     }
 
     const fresh = d.urls.filter(u => !seen.has(u));
@@ -251,17 +299,22 @@ async function waitResult(wc, before, beforeReply, timeoutMs, onTick) {
   }
 
   if (candidate) return candidate;
-  throw new Error('等豆包出图超时（已等 ' + Math.round(limit / 1000) + ' 秒，可再点「执行」重试）');
+  throw new Error('等豆包出图超时（已等 ' + Math.round(limit / 1000) + ' 秒，点「重试」再发一次）');
 }
 
 // 用窗口自己的会话下载图片（CDN 需要 cookie + referer）
+// 超时不能省：CDN 偶尔会把连接挂住，ses.fetch 会一直等下去，流程就停在这一步
 async function downloadImage(url) {
   const ses = session.fromPartition(PARTITION);
-  const res = await ses.fetch(url, {
-    headers: { 'Referer': 'https://www.doubao.com/', 'Accept': 'image/*,*/*' },
-  });
+  const res = await withTimeout(
+    ses.fetch(url, {
+      headers: { 'Referer': 'https://www.doubao.com/', 'Accept': 'image/*,*/*' },
+    }),
+    40000,
+    '下载生成图超时（网络慢或 CDN 挂了，点「重试」再发一次）'
+  );
   if (!res.ok) throw new Error('下载生成图失败 HTTP ' + res.status);
-  const buf = Buffer.from(await res.arrayBuffer());
+  const buf = Buffer.from(await withTimeout(res.arrayBuffer(), 40000, '读取生成图超时'));
   if (buf.length < 1000) throw new Error('下载到的图太小: ' + buf.length);
   const out = path.join(bridge.BRIDGE_DIR, 'result_' + Date.now().toString(36) + '.png');
   fs.writeFileSync(out, buf);
@@ -271,11 +324,14 @@ async function downloadImage(url) {
 
 /**
  * 主流程
- * @param {{prompt:string, maskMode:string, onStep?:Function}} opts
+ * @param {{prompt:string, maskMode:string, uploadScope:string, ref:object, onStep?:Function, shouldAbort?:Function}} opts
+ *   shouldAbort：返回 true 表示用户点了「取消」，流程在下一个检查点体面退出
  */
 async function runFlow(opts) {
   const prompt = String(opts.prompt || '').trim();
   const step = opts.onStep || (() => {});
+  const shouldAbort = opts.shouldAbort || (() => false);
+  const checkAbort = () => { if (shouldAbort()) throw abortError(); };
   const wc = findGuest();
   if (!wc) throw new Error('豆包页面不在');
 
@@ -297,6 +353,7 @@ async function runFlow(opts) {
     }
   }
 
+  checkAbort();
   step('读取 PS 选区…');
   // auto：PS 里有矩形选框就只传框住的那块，没框就整幅。
   // 「有没有选区」只能在跑于 PS 内部的 jsx 里判断 —— 后台进程看不见画布，
@@ -304,14 +361,17 @@ async function runFlow(opts) {
   const ex = await bridge.exportSelection(opts.uploadScope || 'auto');
   log('export scope=' + ex.scope + ' sel=' + ex.sel + ' rect=' + ex.rect + ' kb=' + Math.round(ex.base64.length / 1365) + ' ref=' + (ref ? Math.round(ref.base64.length / 1365) + 'kb' : 'none'));
 
+  checkAbort();
   const onlySel = ex.scope === 'sel';
   step(onlySel ? '把框住的这块发给豆包…' : ref ? '把参考图和原图发给豆包…' : '把整张图发给豆包…');
   await uploadImage(ex, wc, ref);
 
+  checkAbort();
   step('等豆包接收图片…');
   const attached = await waitAttachment(wc, ref ? 2 : 1);
   log('attached=' + attached);
 
+  checkAbort();
   step('填写描述…');
   // 两张图时必须交代顺序，否则豆包分不清哪张要改
   const finalPrompt = ref
@@ -319,6 +379,7 @@ async function runFlow(opts) {
     : (prompt || '按这个描述修改图片');
   await setPrompt(finalPrompt, wc);
 
+  checkAbort();
   const before = await snapshotImages(wc);
   const beforeReply = await replyState(wc);
   step('发送，等豆包出图…');
@@ -326,12 +387,15 @@ async function runFlow(opts) {
 
   const url = await waitResult(wc, before, beforeReply, RESULT_TIMEOUT, (sec) => {
     step('等豆包出图… ' + sec + 's');
-  });
+  }, shouldAbort);
   log('result url=' + url.slice(0, 90));
 
+  checkAbort();
   step('下载生成图…');
   const file = await downloadImage(url);
 
+  // 最后一个检查点：取消之后绝不再往用户画布上贴图层
+  checkAbort();
   step('贴回图层并加蒙版…');
   // 只传选区时，回来的图层本身就严格等于框住那一块，
   // 「只保留选区内」的蒙版在这里等于全白，还会因为坐标取整把边缘啃掉 1px ——

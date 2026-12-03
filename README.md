@@ -15,12 +15,12 @@
 
 ```
 GET  /ping     还活着吗 / 豆包页面就绪没 / 忙不忙
-POST /run      {prompt, maskMode} → 起一单，立刻返回 taskId
-GET  /state    当前步骤、是否完成、结果（bounds / mask / 选区图路径）
+POST /run      {prompt, maskMode, uploadScope} → 起一单，立刻返回 taskId
+POST /cancel   取消当前这一单：立刻复位状态，流程在下一个检查点收手
+GET  /state    当前步骤（含 updatedAt）、是否完成、结果（bounds / mask / 选区图路径）
 GET  /img      把桥目录里的 PNG 转成 data URI（旧版缩略图接口，面板现已不用）
 POST /show     把后台窗口亮出来（同时恢复 Dock 图标）
 POST /quit     优雅退出：走 app.quit() 让 Chromium 把 cookie 落盘，别直接 kill
-POST /show     把后台窗口叫出来
 ```
 
 ## 为什么面板只做 UI，不直接嵌豆包网页
@@ -256,6 +256,7 @@ pgrep -fl "Electron Helper (Renderer)" | head -1
 - ✅ 贴回对齐，误差 0
 - ✅ 导入后加图层蒙版，像素级验证
 - ✅ 上传 → 填词 → 发送 → 等图 → 下载 → 贴回，全链路实测通过（200×150 选区换成木质纹理，边界严格落在原选区）
+- ✅ 执行中按钮变「取消」，失败/取消后出现「重试」—— 卡住不用再重启
 - ⏳ 一次只跑一张，多图/局部重绘（框选交互）未做
 
 ## App 为什么叫 AIDirect.app
@@ -334,14 +335,14 @@ sh install.sh          # 或者双击 install.command
 `build.sh` 一条命令出分发包，不需要 electron-builder / electron-packager：
 
 ```bash
-sh build.sh 26        # 参数是版本号，跟 Release tag 对齐
+sh build.sh 27        # 参数是版本号，跟 Release tag 对齐
 ```
 
 产物在 `dist/`：
 
 ```
 dist/AIDirect.app                     280MB   可直接双击
-dist/AIDirect-26-mac-arm64.zip        128MB   带 install.sh 的完整分发包
+dist/AIDirect-27-mac-arm64.zip        128MB   带 install.sh 的完整分发包
 ```
 
 做的事：拿 `node_modules/electron/dist/Electron.app` 当底座 → 换可执行名 `Electron` → `AIDirect`（活动监视器里显示的就是 `AIDirect`，不再是 `Electron`）→ 写 Info.plist（`CFBundleDisplayName=AI直联`、`LSUIElement=true` 从系统层面不进 Dock）→ 换图标 → 把代码放进 `Contents/Resources/app` → ad-hoc 重签 → `ditto` 压缩。
@@ -361,6 +362,14 @@ dist/AIDirect-26-mac-arm64.zip        128MB   带 install.sh 的完整分发包
 4. 回来的时候已经是一张新图层贴在原位：框了选框就只有框内那块被换掉，没框就是整张图。面板底部会写明这次是「只改框内」还是「改整幅」
 
 `Enter` 直接执行，`Shift+Enter` 换行。整个流程 20～40 秒，主要卡在豆包出图。
+
+### 卡住 / 失败怎么办
+
+- **执行中**，那个蓝按钮会变成红色的「取消」。点了立刻收手，面板马上解锁，不用等流程自己反应
+- **失败或取消之后**，旁边会多出一个「重试」，原样把上一单再发一次（描述、蒙版设置、参考图都沿用）
+- 后台自己也盯着：8 分钟还没跑完就强制收尾；上一单超过 3 分钟没有任何进度，新任务可以直接覆盖它。所以**任何情况下都不需要重启 PS**
+
+以前不是这样：豆包页面一旦假死，`executeJavaScript` 会永远不返回，「等豆包出图」就停在那儿不动，状态永远是「执行中」，只能重启。现在所有页面调用都有 20 秒超时，连续 3 次读不到就报错退出。
 
 ### 想让它像浮动工具条
 
