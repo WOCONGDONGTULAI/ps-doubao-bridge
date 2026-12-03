@@ -85,7 +85,8 @@ function dayuMaskStep(doc, mode, selStr) {
 }
 
 // ---------------- 导出选区 ----------------
-// scope: 'doc' 整幅画面（默认，AI 能看到完整上下文）| 'sel' 只传框住的那块
+// scope: 'auto' 有选区就只传框住的那块，没有就整幅（默认）
+//        'doc'  强制整幅   'sel' 强制只传选区
 function dayuExport(taskId, outDir, scope) {
     var out = '';
     var ok = 0;
@@ -104,20 +105,33 @@ function dayuExport(taskId, outDir, scope) {
 
         var l = 0, t = 0, r = docW, b = docH, hasSel = 0;
         try {
+            // 只认「真的有框住东西」的选区：整张画布全选、1px 误点都不算，
+            // 否则用户没框也会被当成局部处理，出来的图只剩一小块
             var sb = doc.selection.bounds;
             var sl = sb[0].value, st = sb[1].value, sr = sb[2].value, sbb = sb[3].value;
             if (sr - sl >= 2 && sbb - st >= 2) {
                 l = Math.round(sl); t = Math.round(st);
                 r = Math.round(sr); b = Math.round(sbb);
-                hasSel = 1;
+                // 贴边越界会让 crop 报错，收进画布里
+                if (l < 0) l = 0;
+                if (t < 0) t = 0;
+                if (r > docW) r = docW;
+                if (b > docH) b = docH;
+                // 选满整张画布等于没选
+                if (r - l < docW - 1 || b - t < docH - 1) hasSel = 1;
             }
         } catch (eSel) { hasSel = 0; }
 
         var w = r - l, h = b - t;
         if (w < 2 || h < 2) throw new Error('选区太小');
 
-        // 整幅上传时 rect 就是整张画布，回来贴满全图，靠蒙版只露选区
-        var useSel = String(scope || 'doc') === 'sel';
+        // auto / sel 都要看有没有真的框住东西；doc 永远整幅。
+        // 强制只导选区但确实没框（或框满全图）时退化成整幅，别报错白跑一轮
+        var scopeStr = String(scope || 'auto');
+        var wantSel = scopeStr !== 'doc';
+        var useSel = (wantSel && hasSel) ? 1 : 0;
+        var scopeOut = useSel ? 'sel' : 'doc';
+
         var RL = useSel ? l : 0;
         var RT = useSel ? t : 0;
         var RW = useSel ? w : docW;
@@ -127,17 +141,29 @@ function dayuExport(taskId, outDir, scope) {
         if (useSel) dup.crop([l, t, r, b]);
 
         // 豆包出图固定 1536，输入长边超过 2048 纯属浪费：
-        // 整幅 3648×5472 直接导是 57MB，塞进页面会把上传卡死
+        // 整幅 3648×5472 直接导是 57MB，塞进页面会把上传卡死。
+        // 反过来太小也不行：框一小块（比如 200×150）原样传上去，
+        // 豆包按 1536 出图再压回 200 宽，细节全糊 —— 先放大到 1024 再送
         var maxSide = 2048;
+        var minSide = 1024;
         var curW = useSel ? w : docW;
         var curH = useSel ? h : docH;
-        if (curW > maxSide || curH > maxSide) {
-            var k = maxSide / Math.max(curW, curH);
+        var longSide = Math.max(curW, curH);
+        if (longSide > maxSide) {
+            var k = maxSide / longSide;
             dup.resizeImage(
                 UnitValue(Math.round(curW * k), 'px'),
                 UnitValue(Math.round(curH * k), 'px'),
                 72,
                 ResampleMethod.BICUBICSHARPER
+            );
+        } else if (useSel && longSide < minSide) {
+            var k2 = minSide / longSide;
+            dup.resizeImage(
+                UnitValue(Math.round(curW * k2), 'px'),
+                UnitValue(Math.round(curH * k2), 'px'),
+                72,
+                ResampleMethod.BICUBIC
             );
         }
 
@@ -152,7 +178,7 @@ function dayuExport(taskId, outDir, scope) {
             '"png":"' + dayuEsc(pngPath) + '",' +
             '"sel":[' + l + ',' + t + ',' + r + ',' + b + '],' +
             '"rect":[' + RL + ',' + RT + ',' + RW + ',' + RH + '],' +
-            '"scope":"' + (useSel ? 'sel' : 'doc') + '",' +
+            '"scope":"' + scopeOut + '",' +
             '"doc":[' + docW + ',' + docH + '],' +
             '"hasSel":' + hasSel +
             '}';

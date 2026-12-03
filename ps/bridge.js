@@ -86,10 +86,16 @@ async function ping() {
   return runTask('Ping', ['ping_' + Date.now(), ensureDir()], 8000);
 }
 
+/**
+ * 导出给豆包看的图。
+ * scope: 'auto'（默认）PS 里有矩形选框就只导框住的那块，没有就整幅；
+ *        'doc' 强制整幅；'sel' 想只导选区（真的没框时 PS 会退化成整幅）
+ */
 async function exportSelection(scope) {
   const dir = ensureDir();
   const taskId = 'sel_' + Date.now().toString(36);
-  const data = await runTask('Export', [taskId, dir, scope === 'sel' ? 'sel' : 'doc'], 60000);
+  const s = ['auto', 'sel', 'doc'].includes(scope) ? scope : 'auto';
+  const data = await runTask('Export', [taskId, dir, s], 60000);
   const b64 = fs.readFileSync(data.png).toString('base64');
   return { ...data, taskId, base64: b64 };
 }

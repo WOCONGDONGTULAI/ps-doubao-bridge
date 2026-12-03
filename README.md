@@ -36,7 +36,7 @@ UXP 的 `<webview>` 是**完全隔离**的：没有 `executeScript`，也没有 
 
 ```
 [PS 画布]
-   ① 导出整幅画面（长边缩到 2048）→ 连同选区位置一起交给后台
+   ① 看有没有矩形选框：框了就只导框住那块，没框就导整幅（长边缩到 2048）
                     ↓
 [Electron 窗口]
    ② 图片塞进豆包附件栏 + 填提示词 + 发送
@@ -44,10 +44,14 @@ UXP 的 `<webview>` 是**完全隔离**的：没有 `executeScript`，也没有 
                     ↓
 [PS 画布]
    ④ 新图层贴回 → 缩放到原方块并对齐（误差 0）
-   ⑤ 加图层蒙版（默认「只保留选区内」）
+   ⑤ 加图层蒙版（只改框内时默认「显示全部」，改整幅时默认「只保留选区内」）
 ```
 
-⑤ 豆包改的是整幅画面，回来先按画布尺寸铺满对齐，再用蒙版把范围锁死在你框的那一块 —— 所以你看到的只有框内变了，其他像素一个都没动。
+范围是**自动**的：你在 PS 里用矩形选框框住一块，豆包就只收到那一块，改完也只贴在那一块；什么都没框，就是把整幅画面交给它改。
+
+只改框内时，回来的图层本身严格等于框住那块，蒙版默认「显示全部」—— 边缘要收一点、要羽化，直接用画笔在蒙版上涂就行。
+
+改整幅时，豆包改的是整张画面，回来先按画布尺寸铺满对齐，再用蒙版把范围锁死在你框的那一块 —— 你看到的只有框内变了，其他像素一个都没动。
 
 ## PS 侧接口
 
@@ -55,15 +59,15 @@ UXP 的 `<webview>` 是**完全隔离**的：没有 `executeScript`，也没有 
 
 | 函数 | 作用 |
 |---|---|
-| `dayuExport(taskId, outDir, scope)` | `scope=doc` 导整幅（默认）/ `sel` 只导选区；长边超 2048 自动缩放。返回 `sel / rect / scope / doc / hasSel` |
+| `dayuExport(taskId, outDir, scope)` | `scope=auto`（默认）有选区只导框住那块、没选区导整幅 / `doc` 强制整幅 / `sel` 想只导选区；长边超 2048 缩小、框太小（长边 < 1024）放大到 1024。返回 `sel / rect / scope / doc / hasSel` |
 | `dayuPlace(taskId, outDir, img, rect, sel, maskMode)` | 按 `rect` 缩放对齐贴回，然后加蒙版 |
 | `dayuMaskStep(doc, mode, sel)` | `none` / `reveal` / `clip` |
 | `dayuAddMask(revealAll)` | ActionManager 建蒙版 |
 | `dayuPing(taskId, outDir)` | 自检，返回 PS 版本与文档数 |
 
 `maskMode`：
-- `clip` —— 显示选区（默认）。用原选区建蒙版，只保留框住那块
-- `reveal` —— 显示全部。整层可见，蒙版留给你自己用画笔修
+- `clip` —— 显示选区（改整幅时的默认）。用原选区建蒙版，只保留框住那块
+- `reveal` —— 显示全部（只改框内时的默认）。整层可见，蒙版留给你自己用画笔修
 - `none` —— 不加
 
 ## 踩过的坑
@@ -247,7 +251,8 @@ pgrep -fl "Electron Helper (Renderer)" | head -1
 - ✅ PS 增效工具里的原生面板（UXP），可停靠可浮动，标签名「AI 直联」
 - ✅ 随 PS 启动：面板加载时后台没起就自动拉起，起不来时状态栏会出现蓝色「启动」按钮，点一下就行
 - ✅ 启动全程静默：不弹窗、不抢焦点、**不进 Dock**（`LSUIElement`），只在菜单栏留一个环形图标；想看豆包界面点面板顶部「豆包」按钮，或点菜单栏图标
-- ✅ 整幅画面上传，蒙版锁定选区（也可切成只传选区）
+- ✅ 框了矩形选框就只把那一块发给豆包（自动判断），没框就是整幅
+- ✅ 整幅模式下用蒙版锁定选区，框内变、框外一个像素都不动
 - ✅ 贴回对齐，误差 0
 - ✅ 导入后加图层蒙版，像素级验证
 - ✅ 上传 → 填词 → 发送 → 等图 → 下载 → 贴回，全链路实测通过（200×150 选区换成木质纹理，边界严格落在原选区）
@@ -329,14 +334,14 @@ sh install.sh          # 或者双击 install.command
 `build.sh` 一条命令出分发包，不需要 electron-builder / electron-packager：
 
 ```bash
-sh build.sh 25        # 参数是版本号，跟 Release tag 对齐
+sh build.sh 26        # 参数是版本号，跟 Release tag 对齐
 ```
 
 产物在 `dist/`：
 
 ```
 dist/AIDirect.app                     280MB   可直接双击
-dist/AIDirect-25-mac-arm64.zip        128MB   带 install.sh 的完整分发包
+dist/AIDirect-26-mac-arm64.zip        128MB   带 install.sh 的完整分发包
 ```
 
 做的事：拿 `node_modules/electron/dist/Electron.app` 当底座 → 换可执行名 `Electron` → `AIDirect`（活动监视器里显示的就是 `AIDirect`，不再是 `Electron`）→ 写 Info.plist（`CFBundleDisplayName=AI直联`、`LSUIElement=true` 从系统层面不进 Dock）→ 换图标 → 把代码放进 `Contents/Resources/app` → ad-hoc 重签 → `ditto` 压缩。
@@ -350,10 +355,10 @@ dist/AIDirect-25-mac-arm64.zip        128MB   带 install.sh 的完整分发包
 
 ## 用法
 
-1. PS 里用**矩形选框**框住要改的地方
+1. PS 里用**矩形选框**框住要改的地方（不框就是整幅画面）
 2. 面板里写一句：`把这块换成老木头纹理，保留原来的光影`
 3. 执行
-4. 回来的时候已经是一张新图层贴在原位，默认还带着「只保留选区内」的蒙版
+4. 回来的时候已经是一张新图层贴在原位：框了选框就只有框内那块被换掉，没框就是整张图。面板底部会写明这次是「只改框内」还是「改整幅」
 
 `Enter` 直接执行，`Shift+Enter` 换行。整个流程 20～40 秒，主要卡在豆包出图。
 

@@ -275,7 +275,6 @@ async function downloadImage(url) {
  */
 async function runFlow(opts) {
   const prompt = String(opts.prompt || '').trim();
-  const maskMode = opts.maskMode || 'clip';
   const step = opts.onStep || (() => {});
   const wc = findGuest();
   if (!wc) throw new Error('豆包页面不在');
@@ -299,10 +298,14 @@ async function runFlow(opts) {
   }
 
   step('读取 PS 选区…');
-  const ex = await bridge.exportSelection(opts.uploadScope || 'doc');
+  // auto：PS 里有矩形选框就只传框住的那块，没框就整幅。
+  // 「有没有选区」只能在跑于 PS 内部的 jsx 里判断 —— 后台进程看不见画布，
+  // 所以这里只传策略，真正的判断在 core.jsx 的 dayuExport 里做
+  const ex = await bridge.exportSelection(opts.uploadScope || 'auto');
   log('export scope=' + ex.scope + ' sel=' + ex.sel + ' rect=' + ex.rect + ' kb=' + Math.round(ex.base64.length / 1365) + ' ref=' + (ref ? Math.round(ref.base64.length / 1365) + 'kb' : 'none'));
 
-  step(ref ? '把参考图和原图发给豆包…' : '把选区图发到豆包…');
+  const onlySel = ex.scope === 'sel';
+  step(onlySel ? '把框住的这块发给豆包…' : ref ? '把参考图和原图发给豆包…' : '把整张图发给豆包…');
   await uploadImage(ex, wc, ref);
 
   step('等豆包接收图片…');
@@ -330,6 +333,11 @@ async function runFlow(opts) {
   const file = await downloadImage(url);
 
   step('贴回图层并加蒙版…');
+  // 只传选区时，回来的图层本身就严格等于框住那一块，
+  // 「只保留选区内」的蒙版在这里等于全白，还会因为坐标取整把边缘啃掉 1px ——
+  // 这种情况一律用「显示全部」，让蒙版留给用户自己用画笔修
+  const wanted = opts.maskMode || 'clip';
+  const maskMode = onlySel ? (wanted === 'none' ? 'none' : 'reveal') : wanted;
   const placed = await bridge.placeResult(file, ex.rect, ex.sel, maskMode);
   log('placed ' + JSON.stringify(placed));
 
@@ -339,6 +347,7 @@ async function runFlow(opts) {
     selPng: ex.png,
     sel: ex.sel,
     rect: ex.rect,
+    scope: ex.scope,
     bounds: placed.bounds,
     mask: placed.mask,
     hasMask: placed.hasMask,

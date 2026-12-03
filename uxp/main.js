@@ -294,7 +294,9 @@ async function run() {
   setStep('正在发给后台…');
 
   try {
-    const payload = { prompt, maskMode: el('maskMode').value };
+    // uploadScope=auto：PS 里框了矩形选框就只改框住那块，没框就改整幅。
+    // 这个判断得由 PS 侧的脚本做（面板这边读不到选区边界）
+    const payload = { prompt, maskMode: el('maskMode').value, uploadScope: 'auto' };
     if (refFile && refFile.path) payload.ref = { path: refFile.path, name: refFile.name };
     const r = await post('/run', payload);
     if (!r.ok) throw new Error(r.error || '后台拒绝了这个任务');
@@ -332,9 +334,11 @@ async function tick() {
   if (s.success && s.result) {
     setBar('done');
     const r = s.result;
-    const b = r.bounds ? '贴回位置 ' + r.bounds.join(',') : '';
+    // 说清楚这次到底改了多大范围：框了选框就是「只改框内」，没框就是整幅。
+    // 用户框完又按了 Ctrl+D 的情况不少，这里能把误操作直接亮出来
+    const scope = r.scope === 'sel' ? '只改框内' : '改整幅';
     const m = r.hasMask === 1 ? '已加蒙版' : '';
-    setStep(['完成', b, m].filter(Boolean).join(' · '));
+    setStep(['完成', scope, m].filter(Boolean).join(' · '));
     setRunning(false);
   } else {
     fail(s.error || '执行失败');
@@ -559,7 +563,7 @@ function init() {
 
   // 面板一加载就报个到：后台日志里能看到「panel v16」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=25').catch(() => {});
+  fetch(BASE + '/hi?v=26').catch(() => {});
 }
 
 init();
