@@ -290,12 +290,12 @@ async function waitResult(wc, before, beforeReply, timeoutMs, onTick, shouldAbor
     // 新出现的生成图按「像素面积」排队，不是按 DOM 顺序。
     // 踩过的坑：豆包一次会给好几张候选（日志里 imgs=4），以前直接取最后一个，
     // 经常拿到最小的那张缩略图（实测 339×384），贴回画布被放大 8 倍，糊到没法用。
-    const fresh = (d.items || []).filter((it) => it && it.u && !seen.has(it.u));
-    if (fresh.length) {
-      for (const it of fresh) {
-        seen.add(it.u);
-        pool.set(it.u, (it.w || 0) * (it.h || 0));
-      }
+    //
+    // 注意 seen 只能装「发送前就存在的」那批，绝不能把新图加进去 ——
+    // 加了之后下一轮 fresh 就永远是空，stable 再也涨不上去，流程会一直停在「等豆包出图」。
+    const items = (d.items || []).filter((it) => it && it.u && !seen.has(it.u));
+    if (items.length) {
+      for (const it of items) pool.set(it.u, (it.w || 0) * (it.h || 0));
       const ranked = rankPool(pool);
       const best = ranked[0];
       if (best === candidate) stable++; else { candidate = best; stable = 0; }
