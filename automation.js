@@ -12,6 +12,63 @@ function log(...args) {
   } catch (e) {}
 }
 
+// ---------------- 「最近一张能贴回的图」 ----------------
+// 图一落到本地就记账，之后任何一步挂掉（PS 弹着对话框、脚本超时、用户点了取消、
+// 甚至后台被重启）都还能点「回传」把这张图重新贴进去 —— 不用让豆包重画一遍。
+// 必须落盘：卡死时用户的下一步往往就是重启 App，只放内存里等于没有。
+const SHOT_FILE = path.join(bridge.BRIDGE_DIR, 'last_shot.json');
+let lastShot = null;
+
+function saveShot(shot) {
+  lastShot = shot;
+  try {
+    bridge.ensureDir();
+    fs.writeFileSync(SHOT_FILE, JSON.stringify(shot));
+  } catch (e) {
+    log('保存回传记录失败: ' + (e && e.message));
+  }
+}
+
+// fresh=true：绕过内存缓存，直接从磁盘读。
+// /state 必须这么做 —— 否则后台已经落盘的记录被清掉（或换了一单）之后，
+// 面板还会拿着内存里的旧记录骗人，按钮亮着却贴不出来
+function loadShot(fresh) {
+  if (!fresh && lastShot) return lastShot;
+  try {
+    lastShot = JSON.parse(fs.readFileSync(SHOT_FILE, 'utf8'));
+  } catch (e) {
+    lastShot = null;
+  }
+  return lastShot;
+}
+
+// 贴成功了就把记录标一下：面板据此知道「这张已经贴过了」，
+// 再点回传等于多贴一层（用户按了 Ctrl+Z 时正好需要）
+function markPlaced(placed) {
+  const s = loadShot();
+  if (!s) return;
+  saveShot(Object.assign({}, s, {
+    placed: true,
+    bounds: placed && placed.bounds,
+    hasMask: placed && placed.hasMask,
+  }));
+}
+
+// 给 /state 用：面板要知道「现在有没有一张能回传的图」
+function shotInfo() {
+  const s = loadShot(true);
+  if (!s) return { has: false };
+  let fileOk = false;
+  try { fileOk = !!(s.file && fs.existsSync(s.file)); } catch (e) {}
+  return {
+    has: true,
+    file: fileOk, // false = 图还没下下来，回传时要先去豆包页面取
+    placed: !!s.placed,
+    ts: Number(s.ts) || 0,
+    px: [Number(s.w) || 0, Number(s.h) || 0],
+  };
+}
+
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // 用户点了「取消」不算故障，流程按这个错误体面收场（面板会显示「已取消」而不是报错）
@@ -437,6 +494,13 @@ async function runFlow(opts) {
 
   checkAbort();
   const onlySel = ex.scope === 'sel';
+  // 蒙版策略在这里就定下来（而不是贴回那一刻），因为「回传」要用同一个 ——
+  // 不然同一张图两次贴回，蒙版行为不一样，用户会以为出了问题
+  const wanted = opts.maskMode || 'clip';
+  const maskMode = onlySel ? (wanted === 'none' ? 'none' : 'reveal') : wanted;
+  // 贴回要多长边，就按框选的实际像素来定：豆包出图有尺寸上限，
+  // 框得越大越需要放大，这个数直接报到面板上，别让用户以为是自己框错了
+  const needLong = Math.max(Number(ex.rect[2]) || 0, Number(ex.rect[3]) || 0);
   step(onlySel ? '把框住的这块发给豆包…' : ref ? '把参考图和原图发给豆包…' : '把整张图发给豆包…');
   await uploadImage(ex, wc, ref);
 
@@ -456,6 +520,24 @@ async function runFlow(opts) {
   checkAbort();
   const before = await snapshotImages(wc);
   const beforeReply = await replyState(wc);
+
+  // 发送前就记一笔「这一单应该贴回哪、之前页面上有哪些图」。
+  // 这样即使卡在「等豆包出图」这一步（图其实已经画好了、代码没收到），
+  // 点「回传」也能拿着 beforeUrls 去页面上把新出的那张捞回来。
+  saveShot({
+    file: null,
+    w: 0,
+    h: 0,
+    rect: ex.rect,
+    sel: ex.sel,
+    scope: ex.scope,
+    needLong,
+    maskMode,
+    beforeUrls: before,
+    placed: false,
+    ts: Date.now(),
+  });
+
   step('发送，等豆包出图…');
   await clickSend(wc);
 
@@ -467,9 +549,6 @@ async function runFlow(opts) {
 
   checkAbort();
   step('下载生成图…');
-  // 贴回要多长边，就按框选的实际像素来定：豆包出图有尺寸上限，
-  // 框得越大越需要放大，这个数直接报到面板上，别让用户以为是自己框错了
-  const needLong = Math.max(Number(ex.rect[2]) || 0, Number(ex.rect[3]) || 0);
   const dl = await downloadImage(got.pool.length ? got.pool : [url], needLong);
   const file = dl.file;
   const upscale = (dl.w && needLong) ? needLong / Math.max(dl.w, dl.h) : 1;
@@ -477,16 +556,30 @@ async function runFlow(opts) {
     log('生成图 ' + dl.w + '×' + dl.h + ' 小于贴回 ' + needLong + 'px，需放大 ' + upscale.toFixed(1) + '×，细节会偏软');
   }
 
+  // 图到手就立刻记账 —— 从这一行往后，最坏情况也只是「没贴回」，不会「白跑一单」
+  saveShot({
+    file,
+    w: dl.w,
+    h: dl.h,
+    rect: ex.rect,
+    sel: ex.sel,
+    scope: ex.scope,
+    needLong,
+    maskMode,
+    beforeUrls: before,
+    placed: false,
+    ts: Date.now(),
+  });
+
   // 最后一个检查点：取消之后绝不再往用户画布上贴图层
   checkAbort();
   step('贴回图层并加蒙版…');
   // 只传选区时，回来的图层本身就严格等于框住那一块，
   // 「只保留选区内」的蒙版在这里等于全白，还会因为坐标取整把边缘啃掉 1px ——
   // 这种情况一律用「显示全部」，让蒙版留给用户自己用画笔修
-  const wanted = opts.maskMode || 'clip';
-  const maskMode = onlySel ? (wanted === 'none' ? 'none' : 'reveal') : wanted;
   const placed = await bridge.placeResult(file, ex.rect, ex.sel, maskMode);
   log('placed ' + JSON.stringify(placed));
+  markPlaced(placed);
 
   return {
     ok: true,
@@ -505,4 +598,107 @@ async function runFlow(opts) {
   };
 }
 
-module.exports = { runFlow, findGuest, inPage, downloadImage };
+// 把豆包页面上「这一单新出的图」按像素大小排出来。
+// beforeUrls 是发送前就存在的那批，必须排掉 —— 否则会把上一单的图当成本单结果
+async function pageImages(wc, beforeUrls) {
+  const raw = await inPage(`(function(){
+    var imgs = [].slice.call(document.querySelectorAll('img')).filter(function(i){
+      return /rc_gen_image/.test(i.src||'') && i.naturalWidth >= 128;
+    });
+    return JSON.stringify(imgs.map(function(i){return {u:i.src, w:i.naturalWidth, h:i.naturalHeight};}));
+  })()`, wc);
+  let list = [];
+  try { list = JSON.parse(raw) || []; } catch (e) { list = []; }
+
+  const old = new Set(beforeUrls || []);
+  const pool = new Map();
+  for (const it of list) {
+    if (!it || !it.u || old.has(it.u)) continue;
+    pool.set(it.u, (it.w || 0) * (it.h || 0));
+  }
+  const fresh = rankPool(pool);
+  if (fresh.length) return fresh;
+
+  // 一张新的都没有：多半是隔太久、页面已经翻走了。
+  // 退一步拿「页面上最大的那张」，宁可用错也别让用户连试的机会都没有
+  const all = new Map();
+  for (const it of list) if (it && it.u) all.set(it.u, (it.w || 0) * (it.h || 0));
+  return rankPool(all);
+}
+
+/**
+ * 回传：把上一单拿到的图（或豆包页面上已经生成的那张）重新贴回 PS。
+ *
+ * 为什么需要它：贴回那一步失败的原因几乎都在 PS 侧（弹着对话框、脚本被拦、
+ * 超时、用户点了取消），而图其实已经在我们手里了。没有这个按钮，用户唯一
+ * 的出路是让豆包重画一遍 —— 多等 2～3 分钟，而且题图还会变。
+ *
+ * 与 runFlow 的区别：不碰豆包输入框、不发消息，只做「取图 + 贴回」两件事。
+ */
+async function rescue(opts) {
+  const o = opts || {};
+  const step = o.onStep || (() => {});
+  const shouldAbort = o.shouldAbort || (() => false);
+  const checkAbort = () => { if (shouldAbort()) throw abortError(); };
+
+  const shot = loadShot();
+  if (!shot) throw new Error('还没有可回传的图：先跑一单，等豆包出图后再点「回传」');
+  if (!Array.isArray(shot.rect) || shot.rect.length < 4) {
+    throw new Error('回传记录里没有选区位置，没法贴（重新跑一单吧）');
+  }
+
+  let file = null;
+  try { file = shot.file && fs.existsSync(shot.file) ? shot.file : null; } catch (e) { file = null; }
+  let w = Number(shot.w) || 0;
+  let h = Number(shot.h) || 0;
+
+  // 图还没落盘（卡在等图/下载那一步）：现在去页面上把最大的一张拿回来。
+  // 这是「卡死不回传」最常见的样子 —— 豆包早就出图了，代码却没收到
+  if (!file) {
+    step('图还没下下来，去豆包页面找…');
+    const wc = findGuest();
+    if (!wc) throw new Error('豆包页面不在，没法取图（点顶部「豆包」打开窗口）');
+    const ranked = await pageImages(wc, shot.beforeUrls || []);
+    if (!ranked.length) throw new Error('豆包页面上没找到新出的图（可能还没画完，等一会儿再点「回传」）');
+    log('rescue 候选 ' + ranked.length + ' 张');
+    checkAbort();
+    step('下载生成图…');
+    const dl = await downloadImage(ranked, shot.needLong);
+    file = dl.file;
+    w = dl.w;
+    h = dl.h;
+  }
+
+  checkAbort();
+  step('贴回图层并加蒙版…');
+  const placed = await bridge.placeResult(file, shot.rect, shot.sel, shot.maskMode || 'clip');
+  log('rescued ' + JSON.stringify(placed));
+
+  const needLong = Number(shot.needLong) || Math.max(Number(shot.rect[2]) || 0, Number(shot.rect[3]) || 0);
+  const upscale = (w && needLong) ? needLong / Math.max(w, h) : 1;
+
+  saveShot(Object.assign({}, shot, {
+    file, w, h,
+    placed: true,
+    bounds: placed.bounds,
+    hasMask: placed.hasMask,
+    rescuedAt: Date.now(),
+  }));
+
+  return {
+    ok: true,
+    rescued: true,
+    file,
+    sel: shot.sel,
+    rect: shot.rect,
+    scope: shot.scope,
+    bounds: placed.bounds,
+    mask: placed.mask,
+    hasMask: placed.hasMask,
+    resultPx: [w, h],
+    needPx: needLong,
+    upscale: Number(upscale.toFixed(2)),
+  };
+}
+
+module.exports = { runFlow, rescue, shotInfo, findGuest, inPage, downloadImage };
