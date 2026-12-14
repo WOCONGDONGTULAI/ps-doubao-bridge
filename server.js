@@ -287,6 +287,29 @@ function handler(req, res) {
     return readBody(req).then((body) => send(res, 200, startRescue(body)));
   }
 
+  // 校准：把刚贴回来那一层推几个像素 / 缩放一点。
+  // 同步等 PS 返回，不进任务队列 —— 用户点一下要马上看到画布动，
+  // 走 /run 那套状态机会被「上一单还在跑」挡住
+  if (url.pathname === '/nudge' && req.method === 'POST') {
+    return readBody(req).then(async (body) => {
+      const dx = Number(body.dx) || 0;
+      const dy = Number(body.dy) || 0;
+      const scale = Number(body.scale) || 100;
+      if (!dx && !dy && Math.abs(scale - 100) < 0.001) {
+        return send(res, 200, { ok: true, skipped: true });
+      }
+      try {
+        const r = await bridge.nudgeLayer(dx, dy, scale);
+        log('nudge dx=' + dx + ' dy=' + dy + ' scale=' + scale + ' -> ' + JSON.stringify(r.bounds || r));
+        return send(res, 200, { ok: true, ...r });
+      } catch (e) {
+        const msg = e && e.message ? e.message : String(e);
+        log('nudge 失败: ' + msg);
+        return send(res, 500, { ok: false, error: msg });
+      }
+    });
+  }
+
   // 取消：面板上「执行」在执行中会变成「取消」。
   // 立刻复位状态，不等底层流程醒过来 —— 否则用户还得再等一次超时
   if (url.pathname === '/cancel' && req.method === 'POST') {
