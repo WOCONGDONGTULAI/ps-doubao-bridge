@@ -300,6 +300,47 @@ function dayuPlace(taskId, outDir, imgPath, rectStr, selStr, maskMode) {
     dayuW(outDir + '/' + taskId + '.json', out);
 }
 
+// ---------------- 微调已贴回的图层（校准） ----------------
+// 为什么需要：豆包是「重新画一遍」，不是「局部重绘」。图层边界我们能对到像素级
+// （实测 rect 与 bounds 完全相等），但画面内容会被它重新构图 —— 差几像素到十几像素
+// 很常见。要修只有两条路：让豆包重画（2～3 分钟，还会再变一次），或者直接把那一层
+// 推一推。这里做后者：点一下动一下，用户在画布上直接看着调。
+function dayuNudge(taskId, outDir, dxStr, dyStr, scaleStr) {
+    var out = '{"ok":0,"error":"unknown"}';
+    var oldUnits = app.preferences.rulerUnits;
+    var oldDialogs = app.displayDialogs;
+    try {
+        app.preferences.rulerUnits = Units.PIXELS;
+        app.displayDialogs = DialogModes.NO;
+        if (app.documents.length < 1) throw new Error('没有目标文档');
+
+        var doc = app.activeDocument;
+        var lay = doc.activeLayer;
+        if (!lay) throw new Error('没有选中图层');
+        var isBg = false;
+        try { isBg = lay.isBackgroundLayer === true; } catch (eBg) { isBg = false; }
+        if (isBg) throw new Error('当前是背景层，先在图层面板里选回豆包那一层');
+
+        var dx = parseFloat(dxStr) || 0;
+        var dy = parseFloat(dyStr) || 0;
+        var sc = parseFloat(scaleStr) || 100;
+
+        if (dx !== 0 || dy !== 0) lay.translate(dx, dy);
+        // 缩放锚点定在图层中心：校准的时候用户看的是「这块内容」，不是左上角
+        if (Math.abs(sc - 100) > 0.001) lay.resize(sc, sc, AnchorPosition.MIDDLECENTER);
+
+        var b = lay.bounds;
+        out = '{"ok":1,"name":"' + dayuEsc(lay.name) + '","bounds":[' +
+              Math.round(b[0].value) + ',' + Math.round(b[1].value) + ',' +
+              Math.round(b[2].value) + ',' + Math.round(b[3].value) + ']}';
+    } catch (e) {
+        out = '{"ok":0,"error":"' + dayuEsc(e.message) + '"}';
+    }
+    try { app.preferences.rulerUnits = oldUnits; } catch (e2) {}
+    try { app.displayDialogs = oldDialogs; } catch (e3) {}
+    dayuW(outDir + '/' + taskId + '.json', out);
+}
+
 // ---------------- 连接自检 ----------------
 function dayuPing(taskId, outDir) {
     var s = '{"ok":1,"version":"' + dayuEsc(app.version) + '","docs":' + app.documents.length + '}';
