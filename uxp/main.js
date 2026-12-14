@@ -432,7 +432,19 @@ function applyState(s) {
     // 用户框完又按了 Ctrl+D 的情况不少，这里能把误操作直接亮出来
     const scope = r.scope === 'sel' ? '只改框内' : '改整幅';
     const m = r.hasMask === 1 ? '已加蒙版' : '';
-    setStep(['完成', scope, m].filter(Boolean).join(' · '));
+    // 豆包出图有尺寸上限（实测 1280×1920 上下）。框得越大，回来要放得越多，
+    // 细节一定偏软 —— 把真实像素和放大倍数直接写在面板上，
+    // 免得用户以为是插件坏了、或者自己框错了
+    let soft = '';
+    if (r.resultPx && r.resultPx[0] > 0 && r.needPx > 0) {
+      const up = r.needPx / Math.max(r.resultPx[0], r.resultPx[1]);
+      if (up > 1.25) {
+        soft = '豆包给的是 ' + r.resultPx[0] + '×' + r.resultPx[1] +
+               '，放大约 ' + up.toFixed(1) + '× 贴回（想更清晰就把框框小一点）';
+      }
+    }
+    const head = ['完成', scope, m].filter(Boolean).join(' · ');
+    setStep(soft ? head + '\n' + soft : head);
     setRunning(false);
     showRetry(false);
   } else {
@@ -671,7 +683,7 @@ function init() {
 
   // 面板一加载就报个到：后台日志里能看到「panel v16」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=27').catch(() => {});
+  fetch(BASE + '/hi?v=28').catch(() => {});
 }
 
 init();
