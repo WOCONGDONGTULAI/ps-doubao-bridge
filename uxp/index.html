@@ -43,12 +43,23 @@
     <button id="btnRetry" class="retry">重试</button>
   </div>
 
+  <!-- 校准：豆包是重新画，不是局部重绘，内容常常差几像素。图层边界是准的，
+       所以这里直接推那一层，点一下动一下，在画布上看着调，比让豆包重画快几百倍 -->
+  <div class="calrow" id="calRow">
+    <button class="cal" id="btnLeft" title="左移（按 Shift 每次 1px，否则 8px）">←</button>
+    <button class="cal" id="btnRight" title="右移（按 Shift 每次 1px，否则 8px）">→</button>
+    <button class="cal" id="btnUp" title="上移（按 Shift 每次 1px，否则 8px）">↑</button>
+    <button class="cal" id="btnDown" title="下移（按 Shift 每次 1px，否则 8px）">↓</button>
+    <button class="cal w" id="btnSmaller" title="缩小（按 Shift 每次 0.2%，否则 1%）">缩小</button>
+    <button class="cal w" id="btnBigger" title="放大（按 Shift 每次 0.2%，否则 1%）">放大</button>
+  </div>
+
   <div class="progress" id="progress"><div class="fill" id="fill"></div></div>
   <div class="step" id="step">等待指令</div>
 
   <div class="foot" id="foot">
     <span id="footHint">框住哪就只改哪 · 不框就是整幅</span>
-    <span class="ver" id="ver">v29</span>
+    <span class="ver" id="ver">v30</span>
   </div>
 
   <script src="main.js"></script>
