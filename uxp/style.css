@@ -86,6 +86,7 @@ body.compact textarea { height: 54px; margin-bottom: 8px; }
 body.compact .primary { height: 28px; margin-bottom: 8px; font-size: 12px; }
 body.compact .runrow { margin-bottom: 8px; }
 body.compact .retry { height: 28px; }
+body.compact .rescue { height: 28px; }
 
 /* ---- 表单 ---- */
 .label { color: #9a9da5; font-size: 11px; margin-bottom: 5px; }
@@ -142,6 +143,17 @@ select {
 }
 .retry:hover { background-color: #3a3d44; }
 .retry.on { display: flex; align-items: center; justify-content: center; }
+
+/* 回传：只在「手里有图但没贴进 PS」时出现。
+   和「重试」放同一行 —— 重试是让豆包重画（慢、画面会变），回传是直接把手里的图贴回去，
+   两个都给，用户自己选。平时 hide 掉，别白占本来就不高的面板高度 */
+.rescue {
+  display: none; flex: 0 0 52px; height: 32px; margin-left: 8px;
+  border-radius: 8px; border-width: 0;
+  background-color: #3a3320; color: #ffd479; font-size: 12px; font-weight: 600;
+}
+.rescue:hover { background-color: #4a4128; }
+.rescue.on { display: flex; align-items: center; justify-content: center; }
 
 /* ---- 进度 ---- */
 .progress { height: 3px; border-radius: 2px; background-color: #2a2c31; overflow: hidden; margin-bottom: 6px; }
