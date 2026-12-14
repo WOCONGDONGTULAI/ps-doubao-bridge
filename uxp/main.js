@@ -347,7 +347,54 @@ async function retry() {
   await fire(lastPayload);
 }
 
-// 取消：后台会立刻把状态复位，不等底层流程自己醒。
+// 回传：把上一单已经拿到的图重新贴回 PS。
+// 不用重写描述、不用重新框选、也不用再等豆包画两三分钟 —— 它就是「贴回那一步失败了」的补票口。
+// 注意它和「重试」是两条路：重试=让豆包重画（结果会变），回传=就用手里的这张。
+async function rescue() {
+  if (busy) return;
+  const st = await get('/ping').catch(() => null);
+  if (!st) {
+    setStep('后台没启动，先点上面的「启动」');
+    setLaunchVisible(true);
+    return;
+  }
+  // 上一单还挂着：先取消，否则后台会拒绝（也不该两条流程同时动 PS 的画布）
+  if (st.busy) {
+    setStep('先取消上一单…');
+    try { await post('/cancel', {}); } catch (e) {}
+  }
+  setRunning(true);
+  setBar('run');
+  lastStepText = '';
+  lastStepAt = Date.now();
+  setStep('回传上一张图…');
+  try {
+    const r = await post('/rescue', {});
+    if (!r.ok) throw new Error(r.error || '后台拒绝了回传');
+    startPoll();
+  } catch (e) {
+    fail(e.message || String(e));
+  }
+}
+
+function showRescue(on) {
+  const b = el('btnRescue');
+  if (!b) return;
+  b.className = on ? 'rescue on' : 'rescue';
+}
+
+// 手里到底有没有一张能回传的图，只有后台知道 —— 每次失败/取消后问一次，
+// 有就亮按钮。问不到（后台没响应）就当没有，别让一个死按钮骗人
+async function refreshRescue() {
+  try {
+    const s = await get('/state');
+    showRescue(!!(s && s.rescue && s.rescue.has));
+  } catch (e) {
+    showRescue(false);
+  }
+}
+
+
 // 即使这个请求发不出去，面板本地也必须解锁 —— 否则又回到「只能重启」
 async function cancel() {
   if (!busy) return;
@@ -374,6 +421,9 @@ async function cancel() {
     setStep('已取消（后台没回应，若还卡着点「执行」重来一次）');
   }
   showRetry(true);
+  // 取消之后最要紧的一件事：手里那张图还在不在？
+  // 在就把「回传」亮出来 —— 豆包白等的那两三分钟不该白费
+  refreshRescue();
 }
 
 function showRetry(on) {
@@ -443,10 +493,12 @@ function applyState(s) {
                '，放大约 ' + up.toFixed(1) + '× 贴回（想更清晰就把框框小一点）';
       }
     }
-    const head = ['完成', scope, m].filter(Boolean).join(' · ');
+    const head = [r.rescued ? '回传完成' : '完成', scope, m].filter(Boolean).join(' · ');
     setStep(soft ? head + '\n' + soft : head);
     setRunning(false);
     showRetry(false);
+    // 已经贴进去了，回传没有意义（再点就是多贴一层）—— 收起来，别让人误按
+    showRescue(false);
   } else {
     fail(s.error || '执行失败');
   }
@@ -459,6 +511,9 @@ function fail(msg) {
   // 失败之后一定要给一条重来一次的路：不用重写描述、不用重新框选
   showRetry(true);
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  // 失败分两种：图拿到了但没贴回去（→ 亮「回传」，一步就能救），
+  // 或者压根没出图（→ 回传也没用，靠「重试」）。只有后台知道是哪种
+  refreshRescue();
 }
 
 // ---------- 豆包窗口 ----------
@@ -583,6 +638,7 @@ function init() {
     else run();
   });
   el('btnRetry').addEventListener('click', retry);
+  el('btnRescue').addEventListener('click', rescue);
   el('btnPing').addEventListener('click', async () => { await ping(); });
   el('btnLaunch').addEventListener('click', launchBackend);
   el('btnShow').addEventListener('click', showBackend);
@@ -680,10 +736,13 @@ function init() {
 
   ping();
   pingTimer = setInterval(() => { if (!busy) ping(); }, 6000);
+  // 面板重开时也确认一下手里有没有能回传的图：PS 崩溃/重启后，
+  // 「回传」不该因为面板重载就消失（后台的记录是落盘的）
+  refreshRescue();
 
-  // 面板一加载就报个到：后台日志里能看到「panel v16」，据此判断 PS 到底加载了哪一版。
+  // 面板一加载就报个到：后台日志里能看到「panel v29」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=28').catch(() => {});
+  fetch(BASE + '/hi?v=29').catch(() => {});
 }
 
 init();
