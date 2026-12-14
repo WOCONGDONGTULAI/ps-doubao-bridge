@@ -45,8 +45,15 @@ body { display: flex; flex-direction: column; padding: 10px 12px 8px 12px; }
 }
 .fold:hover { background-color: #34363c; color: #e6e7ea; }
 .fold.on { background-color: #4a6cf7; color: #ffffff; }
+/* 收起态手里还攥着一张没贴回去的图：这个钮变琥珀色当提示。
+   「收起时别藏救急入口」和「收起时别塞满按钮」的矛盾，用这一格颜色解决 */
+.fold.alert { background-color: #3a3320; color: #ffd479; }
 body.compact .toolrow { margin-bottom: 6px; }
 body.compact .fold { height: 22px; }
+
+/* 收起态不出现回传与校准行（JS 里也有内联 display 兜底，UXP 后代选择器不一定吃） */
+body.compact .rescue,
+body.compact .calrow { display: none; }
 
 /* ---- 参考图（可选）：喂一张「照着这个来」的图，跟原图一起发给豆包 ---- */
 .refbox { margin-bottom: 10px; }
