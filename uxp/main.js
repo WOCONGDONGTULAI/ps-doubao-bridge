@@ -17,6 +17,9 @@ let lfs = null;
 try { lfs = require('uxp').storage.localFileSystem; } catch (e) { lfs = null; }
 
 let busy = false;
+// 面板是否收成窄条（「浮动按钮」态）。回传、校准、重试这类「出问题才用」的
+// 入口在收起时一律不显示 —— 收起就是干活，展开才是收拾残局。
+let folded = false;
 let pollTimer = null;
 let pingTimer = null;
 let launchTimer = null;
@@ -395,6 +398,22 @@ function paintRescue() {
   const b = el('btnRescue');
   if (!b) return;
   b.className = 'rescue on' + (canRescue ? '' : ' dim');
+  gateFold();
+}
+
+// 收起态只留「写描述 + 执行」。回传、校准这两个新入口不要站在那儿挤宽度 ——
+// 它们只在出事之后才需要，那时候用户自己会去点「还原面板」。
+// 用内联 display 压一层，不只靠 CSS：UXP 对 `body.compact .x` 这类后代选择器支持不稳，
+// 而且这两个控件的显隐本来就由 class 控制，内联接管「折叠」这一维最不容易互相打架。
+function gateFold() {
+  const b = el('btnRescue');
+  if (b) b.style.display = folded ? 'none' : '';
+  const r = el('calRow');
+  if (r) r.style.display = folded ? 'none' : '';
+  // 收起时手里若是还攥着一张没贴回去的图，就让「还原面板」这个钮变成琥珀色：
+  // 不占地方，但一眼能看出「这里有事，得展开」。
+  const f = el('btnFold');
+  if (f) f.className = 'fold' + (folded ? ' on' : '') + (folded && canRescue ? ' alert' : '');
 }
 
 // 手里到底有没有一张能回传的图，只有后台知道 —— 每次失败/取消/贴回完成后问一次
@@ -416,6 +435,7 @@ function showCal(on) {
   const r = el('calRow');
   if (!r) return;
   r.className = on ? 'calrow on' : 'calrow';
+  gateFold();
 }
 
 async function nudge(dx, dy, scale) {
@@ -600,6 +620,11 @@ function setCompact(on, save) {
   el('btnRun').style.marginBottom = '0';
   const rb = el('btnRetry');
   if (rb) rb.style.height = on ? '28px' : '32px';
+
+  // 收起就把回传和校准行一起收掉：收起态一屏只放「写描述 → 执行」，
+  // 出事之后用户点「还原面板」展开，那时候它们才该出现
+  folded = on;
+  gateFold();
 
   if (save) {
     try { localStorage.setItem(FOLD_KEY, on ? '1' : '0'); } catch (e) {}
@@ -795,7 +820,7 @@ function init() {
 
   // 面板一加载就报个到：后台日志里能看到「panel v30」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=30').catch(() => {});
+  fetch(BASE + '/hi?v=31').catch(() => {});
 }
 
 init();
