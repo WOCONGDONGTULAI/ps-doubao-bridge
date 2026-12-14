@@ -125,23 +125,25 @@ let showWin = () => {};
 let hideWin = () => {};
 let quitApp = () => {};
 
-function startRun(payload) {
-  // 上一单还在跑：正常情况下让用户先取消；但如果它已经几分钟没有任何进度，
-  // 那就是挂死了 —— 直接复位放行，别让用户去重启 Photoshop
-  if (state.running) {
-    const stale = Date.now() - (state.updatedAt || state.startedAt || 0);
-    if (stale < STALE_RESET) {
-      return { ok: false, error: '上一单还在跑，先点「取消」再执行' };
-    }
-    log('watchdog: 上一单 ' + Math.round(stale / 1000) + 's 没进度，强制复位');
-    if (currentAbort) currentAbort.cancelled = true;
-    state.running = false;
-    state.done = true;
-    state.success = false;
-    state.error = '上一单卡住了，已自动复位';
-    // taskId 不动：旧流程醒来时会被 finish 的 taskId 守卫挡住，不会污染新任务
-    currentAbort = null;
-  }
+// 卡死的上一单：清掉状态放行新任务。
+// taskId 故意不动 —— 旧流程醒来时会被 finish 的 taskId 守卫挡住，不会污染新任务
+function clearStale() {
+  const stale = Date.now() - (state.updatedAt || state.startedAt || 0);
+  if (stale < STALE_RESET) return false;
+  log('watchdog: 上一单 ' + Math.round(stale / 1000) + 's 没进度，强制复位');
+  if (currentAbort) currentAbort.cancelled = true;
+  state.running = false;
+  state.done = true;
+  state.success = false;
+  state.error = '上一单卡住了，已自动复位';
+  currentAbort = null;
+  return true;
+}
+
+// 起一单：任务号、状态复位、硬超时都在这里，具体干什么由 fn 决定。
+// 「执行」和「回传」共用这套 —— 两者都会有卡死的可能，出口也得一样
+function launch(label, busyMsg, fn) {
+  if (state.running && !clearStale()) return { ok: false, error: busyMsg };
 
   const taskId = 'p' + Date.now().toString(36);
   const run = { cancelled: false };
@@ -154,23 +156,19 @@ function startRun(payload) {
   state.error = null;
   state.result = null;
   state.startedAt = Date.now();
-  setStep('准备中…');
+  setStep(label + '…');
 
   const guard = setTimeout(() => {
     if (state.taskId === taskId && state.running) {
       log('watchdog: 任务超过 ' + Math.round(HARD_TIMEOUT / 60000) + ' 分钟，强制收尾');
       run.cancelled = true;
-      finish(taskId, false, '任务超时（已等 ' + Math.round(HARD_TIMEOUT / 60000) + ' 分钟），可点「重试」');
+      finish(taskId, false, '任务超时（已等 ' + Math.round(HARD_TIMEOUT / 60000) + ' 分钟），可点「重试」或「回传」');
     }
   }, HARD_TIMEOUT);
 
   (async () => {
     try {
-      const r = await flow.runFlow({
-        prompt: payload.prompt,
-        maskMode: payload.maskMode,
-        uploadScope: payload.uploadScope,
-        ref: payload.ref,
+      const r = await fn({
         // 进度只写给「还是自己这一单」的状态，避免旧流程污染新任务
         onStep: (m) => { if (state.taskId === taskId) setStep(m); },
         shouldAbort: () => run.cancelled,
@@ -186,6 +184,28 @@ function startRun(payload) {
   })();
 
   return { ok: true, taskId };
+}
+
+function startRun(payload) {
+  return launch('准备中', '上一单还在跑，先点「取消」再执行', (h) => flow.runFlow({
+    prompt: payload.prompt,
+    maskMode: payload.maskMode,
+    uploadScope: payload.uploadScope,
+    ref: payload.ref,
+    onStep: h.onStep,
+    shouldAbort: h.shouldAbort,
+  }));
+}
+
+// 回传：图已经在手里（或豆包页面上已经生成），只是没贴进 PS。
+// 不重新让豆包出图 —— 不碰输入框、不发消息，所以也不需要描述词。
+// 面板上的「执行」卡住时可以先用「取消」脱身，再点「回传」把这一单捞回来
+function startRescue(payload) {
+  return launch('回传上一张', '上一单还在跑，先点「取消」再回传', (h) => flow.rescue({
+    maskMode: payload && payload.maskMode,
+    onStep: h.onStep,
+    shouldAbort: h.shouldAbort,
+  }));
 }
 
 // 取消：立刻把面板解放出来（不等流程自己醒），同时通知流程收手
@@ -245,7 +265,11 @@ function handler(req, res) {
   }
 
   if (url.pathname === '/state') {
-    return send(res, 200, { ok: true, ...state });
+    // 顺带告诉面板「手里有没有一张能回传的图」：
+    // 失败/取消之后，面板据此把「回传」按钮亮出来，不用用户自己去猜还有没有救
+    let shot = { has: false };
+    try { shot = flow.shotInfo(); } catch (e) {}
+    return send(res, 200, { ok: true, ...state, rescue: shot });
   }
 
   if (url.pathname === '/run' && req.method === 'POST') {
@@ -255,6 +279,12 @@ function handler(req, res) {
       }
       send(res, 200, startRun(body));
     });
+  }
+
+  // 回传：把上一单拿到的图重新贴回 PS。卡死不回传时的唯一出路，
+  // 不需要描述词、不重新出图，所以不校验 prompt
+  if (url.pathname === '/rescue' && req.method === 'POST') {
+    return readBody(req).then((body) => send(res, 200, startRescue(body)));
   }
 
   // 取消：面板上「执行」在执行中会变成「取消」。
