@@ -54,6 +54,9 @@ function releaseFocus() {
 
 function setRunning(on) {
   busy = on;
+  // 新一单会贴出新图层，旧的校准目标就没了 —— 校准行跟着收起来，
+  // 等新的贴回来再出现（否则用户会对着还没贴的那张狂点箭头）
+  if (on) showCal(false);
   const b = el('btnRun');
   // 执行中这个按钮就是「取消」，而且必须能点 ——
   // 一旦 disable，任务卡住时面板里就再没有任何出口，只能重启
@@ -352,6 +355,12 @@ async function retry() {
 // 注意它和「重试」是两条路：重试=让豆包重画（结果会变），回传=就用手里的这张。
 async function rescue() {
   if (busy) return;
+  // 先问清楚现在到底有没有图：没图就别把任务发过去，让后台报错更绕
+  await refreshRescue();
+  if (!canRescue) {
+    setStep('现在没有可回传的图：先跑一单，等豆包出图后再点');
+    return;
+  }
   const st = await get('/ping').catch(() => null);
   if (!st) {
     setStep('后台没启动，先点上面的「启动」');
@@ -377,20 +386,50 @@ async function rescue() {
   }
 }
 
-function showRescue(on) {
+// 「回传」常驻显示。以前是「有图才出现」，结果贴回成功那一刻它就被收起来了 ——
+// 恰好是用户最想再贴一次的时候（贴完才发现内容错位）。没图时只是变灰，
+// 点下去给一句人话，不装死也不玩消失
+let canRescue = false;
+
+function paintRescue() {
   const b = el('btnRescue');
   if (!b) return;
-  b.className = on ? 'rescue on' : 'rescue';
+  b.className = 'rescue on' + (canRescue ? '' : ' dim');
 }
 
-// 手里到底有没有一张能回传的图，只有后台知道 —— 每次失败/取消后问一次，
-// 有就亮按钮。问不到（后台没响应）就当没有，别让一个死按钮骗人
+// 手里到底有没有一张能回传的图，只有后台知道 —— 每次失败/取消/贴回完成后问一次
 async function refreshRescue() {
   try {
     const s = await get('/state');
-    showRescue(!!(s && s.rescue && s.rescue.has));
+    canRescue = !!(s && s.rescue && s.rescue.has);
   } catch (e) {
-    showRescue(false);
+    canRescue = false;
+  }
+  paintRescue();
+}
+
+// ---------- 校准 ----------
+// 豆包是「重新画一遍」，不是局部重绘：图层边界能对到像素级（实测 rect 与 bounds 相等），
+// 但画面内容会被它重新构图，差几像素到十几像素很常见。以前唯一的修法是重新跑一单
+// （2～3 分钟，画面还会再变一次）。这里直接把那一层推一推，点一下动一下。
+function showCal(on) {
+  const r = el('calRow');
+  if (!r) return;
+  r.className = on ? 'calrow on' : 'calrow';
+}
+
+async function nudge(dx, dy, scale) {
+  if (busy) return;
+  try {
+    const r = await post('/nudge', { dx: dx, dy: dy, scale: scale });
+    if (!r.ok) throw new Error(r.error || '校准失败');
+    if (r.skipped) return;
+    const b = r.bounds ? '[' + r.bounds.join(', ') + ']' : '';
+    setStep('已校准 ' + b);
+    // 校准完把键盘还给 PS：接下来多半要按 Ctrl+Z 或者继续用画笔
+    releaseFocus();
+  } catch (e) {
+    setStep('校准没成功：' + (e && e.message ? e.message : String(e)));
   }
 }
 
@@ -497,8 +536,10 @@ function applyState(s) {
     setStep(soft ? head + '\n' + soft : head);
     setRunning(false);
     showRetry(false);
-    // 已经贴进去了，回传没有意义（再点就是多贴一层）—— 收起来，别让人误按
-    showRescue(false);
+    // 贴完之后把两个出口都留在眼前：再贴一次（回传），或者直接推那一层（校准行）。
+    // 「没对齐」十次有九次不是坐标错，是豆包把画面重新构图了 —— 只能靠微调
+    refreshRescue();
+    showCal(true);
   } else {
     fail(s.error || '执行失败');
   }
@@ -639,6 +680,18 @@ function init() {
   });
   el('btnRetry').addEventListener('click', retry);
   el('btnRescue').addEventListener('click', rescue);
+
+  // 校准：普通点击走粗档（8px / 1%），按住 Shift 走细档（1px / 0.2%）。
+  // 差十几像素的情况居多，默认 1px 会点到手酸
+  const px = (e) => (e && e.shiftKey ? 1 : 8);
+  const pct = (e) => (e && e.shiftKey ? 0.2 : 1);
+  el('btnLeft').addEventListener('click', (e) => nudge(-px(e), 0, 100));
+  el('btnRight').addEventListener('click', (e) => nudge(px(e), 0, 100));
+  el('btnUp').addEventListener('click', (e) => nudge(0, -px(e), 100));
+  el('btnDown').addEventListener('click', (e) => nudge(0, px(e), 100));
+  el('btnSmaller').addEventListener('click', (e) => nudge(0, 0, 100 - pct(e)));
+  el('btnBigger').addEventListener('click', (e) => nudge(0, 0, 100 + pct(e)));
+  paintRescue();
   el('btnPing').addEventListener('click', async () => { await ping(); });
   el('btnLaunch').addEventListener('click', launchBackend);
   el('btnShow').addEventListener('click', showBackend);
@@ -740,9 +793,9 @@ function init() {
   // 「回传」不该因为面板重载就消失（后台的记录是落盘的）
   refreshRescue();
 
-  // 面板一加载就报个到：后台日志里能看到「panel v29」，据此判断 PS 到底加载了哪一版。
+  // 面板一加载就报个到：后台日志里能看到「panel v30」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=29').catch(() => {});
+  fetch(BASE + '/hi?v=30').catch(() => {});
 }
 
 init();
