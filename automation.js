@@ -1,7 +1,7 @@
 // 豆包页面自动化：选区图 → 上传 → 填提示词 → 发送 → 等出图 → 取图 → 回填 PS
 const fs = require('node:fs');
 const path = require('node:path');
-const { session, webContents } = require('electron');
+const { session, webContents, nativeImage } = require('electron');
 const bridge = require('./ps/bridge');
 
 const PARTITION = 'persist:doubao';
@@ -240,6 +240,8 @@ async function waitResult(wc, before, beforeReply, timeoutMs, onTick, shouldAbor
   let tick = 0;
   let lastReport = 0;
   let readFails = 0;
+  // 这一单新出现的所有候选图：url -> 像素面积。下载阶段会按它逐个试
+  const pool = new Map();
 
   while (Date.now() - started < limit) {
     if (shouldAbort && shouldAbort()) throw abortError();
@@ -256,12 +258,12 @@ async function waitResult(wc, before, beforeReply, timeoutMs, onTick, shouldAbor
     let d = null;
     try {
       const raw = await inPage(`(function(){
-        var imgs = [].slice.call(document.querySelectorAll('img')).filter(function(i){return /rc_gen_image/.test(i.src||'') && i.naturalWidth >= 256;});
+        var imgs = [].slice.call(document.querySelectorAll('img')).filter(function(i){return /rc_gen_image/.test(i.src||'') && i.naturalWidth >= 128;});
         var boxes = document.querySelectorAll('[data-testid="message_text_content"]');
         var last = boxes.length ? (boxes[boxes.length-1].innerText||'').replace(/\\s+/g,' ').trim() : '';
         var tail = (document.body.innerText||'').replace(/\\s+/g,' ');
         return JSON.stringify({
-          urls: imgs.map(function(i){return i.src;}),
+          items: imgs.map(function(i){return {u:i.src, w:i.naturalWidth, h:i.naturalHeight};}),
           count: boxes.length,
           reply: last.slice(0, 80),
           generating: /正在生成|生成中|正在绘制|正在创作/.test(tail.slice(-260))
@@ -285,26 +287,60 @@ async function waitResult(wc, before, beforeReply, timeoutMs, onTick, shouldAbor
       throw new Error('豆包返回：' + d.reply + '（点「重试」再发一次）');
     }
 
-    const fresh = d.urls.filter(u => !seen.has(u));
+    // 新出现的生成图按「像素面积」排队，不是按 DOM 顺序。
+    // 踩过的坑：豆包一次会给好几张候选（日志里 imgs=4），以前直接取最后一个，
+    // 经常拿到最小的那张缩略图（实测 339×384），贴回画布被放大 8 倍，糊到没法用。
+    const fresh = (d.items || []).filter((it) => it && it.u && !seen.has(it.u));
     if (fresh.length) {
-      const u = fresh[fresh.length - 1];
-      if (u === candidate) stable++; else { candidate = u; stable = 0; }
-      if (stable >= 2 && !d.generating) return u;
+      for (const it of fresh) {
+        seen.add(it.u);
+        pool.set(it.u, (it.w || 0) * (it.h || 0));
+      }
+      const ranked = rankPool(pool);
+      const best = ranked[0];
+      if (best === candidate) stable++; else { candidate = best; stable = 0; }
+      if (stable >= 2 && !d.generating) return { best: candidate, pool: ranked };
     }
 
     if (++tick % 12 === 0) {
-      log('waiting result ' + Math.round((Date.now() - started) / 1000) + 's imgs=' + d.urls.length + ' gen=' + d.generating);
+      log('waiting result ' + Math.round((Date.now() - started) / 1000) + 's imgs=' + pool.size + ' gen=' + d.generating);
     }
     await sleep(1200);
   }
 
-  if (candidate) return candidate;
+  if (candidate) return { best: candidate, pool: rankPool(pool) };
   throw new Error('等豆包出图超时（已等 ' + Math.round(limit / 1000) + ' 秒，点「重试」再发一次）');
+}
+
+// 候选图按像素面积从大到小排 —— 大的一定比小的清晰，越靠前越优先下载
+function rankPool(pool) {
+  return [...pool.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]);
+}
+
+// 豆包 CDN 的图带图片处理模板（...png~tplv-a9rns2rl98-image-q75.image）和查询参数。
+// 页面 DOM 里拿到的 src 是「展示用」的变体，不一定是原图 —— 实测出现过 339×384。
+// 把模板后缀和 query 去掉就是原图，通常能拿到真正的出图尺寸。
+function originalOf(u) {
+  let s = String(u || '');
+  const t = s.indexOf('~tplv-');
+  if (t > 0) s = s.slice(0, t);
+  const q = s.indexOf('?');
+  if (q > 0) s = s.slice(0, q);
+  return s;
+}
+
+// 不装 sharp 也能量尺寸：Electron 自带 nativeImage，png / jpeg 都认
+function sizeOf(buf) {
+  try {
+    const s = nativeImage.createFromBuffer(buf).getSize();
+    if (s && s.width > 0 && s.height > 0) return s;
+  } catch (e) {}
+  return null;
 }
 
 // 用窗口自己的会话下载图片（CDN 需要 cookie + referer）
 // 超时不能省：CDN 偶尔会把连接挂住，ses.fetch 会一直等下去，流程就停在这一步
-async function downloadImage(url) {
+async function fetchImage(url) {
   const ses = session.fromPartition(PARTITION);
   const res = await withTimeout(
     ses.fetch(url, {
@@ -316,10 +352,48 @@ async function downloadImage(url) {
   if (!res.ok) throw new Error('下载生成图失败 HTTP ' + res.status);
   const buf = Buffer.from(await withTimeout(res.arrayBuffer(), 40000, '读取生成图超时'));
   if (buf.length < 1000) throw new Error('下载到的图太小: ' + buf.length);
+  return buf;
+}
+
+/**
+ * 逐个候选试下载，留下像素最大的那张
+ * @param {string[]} urls 候选 URL（waitResult 已按面积从大到小排好）
+ * @param {number} want   贴回目标的长边像素；够到这个数就不必再试别的
+ * @returns {Promise<{file:string,w:number,h:number}>}
+ */
+async function downloadImage(urls, want) {
+  const list = (Array.isArray(urls) ? urls : [urls]).filter(Boolean);
+  const wantLong = Number(want) || 0;
+  const tries = [];
+  for (const u of list) {
+    const o = originalOf(u);
+    if (o && o !== u) tries.push(o); // 先试「去模板的原图」
+    tries.push(u); // 再退回页面上那个变体
+  }
+
+  let best = null;
+  let lastErr = null;
+  for (const u of tries) {
+    try {
+      const buf = await fetchImage(u);
+      const sz = sizeOf(buf);
+      const long = sz ? Math.max(sz.width, sz.height) : 0;
+      if (!best || long > best.long) best = { buf, size: sz, long, url: u };
+      // 够用就收手：别为了多几百像素把整轮下载拖长
+      if (wantLong ? long >= wantLong * 0.9 : long >= 1024) break;
+      log('候选图偏小 ' + (sz ? sz.width + '×' + sz.height : buf.length + 'B') + '，换下一个');
+    } catch (e) {
+      lastErr = e;
+      log('候选图下载失败: ' + (e && e.message) + ' (' + String(u).slice(0, 80) + ')');
+    }
+  }
+  if (!best) throw lastErr || new Error('没下到生成图（豆包那边可能还没出完，点「重试」再发一次）');
+
   const out = path.join(bridge.BRIDGE_DIR, 'result_' + Date.now().toString(36) + '.png');
-  fs.writeFileSync(out, buf);
-  log('downloaded ' + buf.length + ' bytes -> ' + out);
-  return out;
+  fs.writeFileSync(out, best.buf);
+  log('downloaded ' + best.buf.length + ' bytes ' +
+      (best.size ? best.size.width + '×' + best.size.height : '尺寸未知') + ' -> ' + out);
+  return { file: out, w: best.size ? best.size.width : 0, h: best.size ? best.size.height : 0 };
 }
 
 /**
@@ -385,14 +459,23 @@ async function runFlow(opts) {
   step('发送，等豆包出图…');
   await clickSend(wc);
 
-  const url = await waitResult(wc, before, beforeReply, RESULT_TIMEOUT, (sec) => {
+  const got = await waitResult(wc, before, beforeReply, RESULT_TIMEOUT, (sec) => {
     step('等豆包出图… ' + sec + 's');
   }, shouldAbort);
-  log('result url=' + url.slice(0, 90));
+  const url = String(got.best || '');
+  log('result url=' + url.slice(0, 90) + ' candidates=' + got.pool.length);
 
   checkAbort();
   step('下载生成图…');
-  const file = await downloadImage(url);
+  // 贴回要多长边，就按框选的实际像素来定：豆包出图有尺寸上限，
+  // 框得越大越需要放大，这个数直接报到面板上，别让用户以为是自己框错了
+  const needLong = Math.max(Number(ex.rect[2]) || 0, Number(ex.rect[3]) || 0);
+  const dl = await downloadImage(got.pool.length ? got.pool : [url], needLong);
+  const file = dl.file;
+  const upscale = (dl.w && needLong) ? needLong / Math.max(dl.w, dl.h) : 1;
+  if (upscale > 1.25) {
+    log('生成图 ' + dl.w + '×' + dl.h + ' 小于贴回 ' + needLong + 'px，需放大 ' + upscale.toFixed(1) + '×，细节会偏软');
+  }
 
   // 最后一个检查点：取消之后绝不再往用户画布上贴图层
   checkAbort();
@@ -415,6 +498,10 @@ async function runFlow(opts) {
     bounds: placed.bounds,
     mask: placed.mask,
     hasMask: placed.hasMask,
+    // 豆包实际给了多大 / 贴回需要多大：面板据此提醒「这张是放大过的」
+    resultPx: [dl.w, dl.h],
+    needPx: needLong,
+    upscale: Number(upscale.toFixed(2)),
   };
 }
 
