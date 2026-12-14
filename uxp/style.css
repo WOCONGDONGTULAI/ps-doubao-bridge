@@ -144,9 +144,8 @@ select {
 .retry:hover { background-color: #3a3d44; }
 .retry.on { display: flex; align-items: center; justify-content: center; }
 
-/* 回传：只在「手里有图但没贴进 PS」时出现。
-   和「重试」放同一行 —— 重试是让豆包重画（慢、画面会变），回传是直接把手里的图贴回去，
-   两个都给，用户自己选。平时 hide 掉，别白占本来就不高的面板高度 */
+/* 回传：常驻显示（以前是「有图才出现」，结果贴回成功那一刻按钮就藏起来了，
+   恰好是用户最想再贴一次的时候）。没图时变灰，点下去会给一句提示，不装死 */
 .rescue {
   display: none; flex: 0 0 52px; height: 32px; margin-left: 8px;
   border-radius: 8px; border-width: 0;
@@ -154,6 +153,20 @@ select {
 }
 .rescue:hover { background-color: #4a4128; }
 .rescue.on { display: flex; align-items: center; justify-content: center; }
+.rescue.dim { background-color: #2a2c31; color: #6f727a; }
+
+/* 校准行：贴回完成后出现。一行六个小键 —— 方向四个 + 缩放两个，
+   面板窄也要能在一行里放完，否则一展开就挤到看不见结果 */
+.calrow { display: none; margin: -4px 0 10px; flex-shrink: 0; }
+.calrow.on { display: flex; }
+.cal {
+  flex: 0 0 32px; height: 26px; margin-right: 4px; border-radius: 6px; border-width: 0;
+  background-color: #2f3238; color: #d8dae0; font-size: 12px;
+}
+.cal:hover { background-color: #3a3d44; }
+.cal:active { background-color: #4a6cf7; color: #ffffff; }
+.cal.w { flex: 1; font-size: 11px; }
+body.compact .cal { height: 24px; }
 
 /* ---- 进度 ---- */
 .progress { height: 3px; border-radius: 2px; background-color: #2a2c31; overflow: hidden; margin-bottom: 6px; }
