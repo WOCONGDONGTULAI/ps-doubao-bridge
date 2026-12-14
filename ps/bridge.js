@@ -111,4 +111,16 @@ async function placeResult(imgPath, rect, sel, maskMode) {
   return runTask('Place', [taskId, dir, imgPath, rect, sel, mode], 60000);
 }
 
-module.exports = { ping, exportSelection, placeResult, findPhotoshop, BRIDGE_DIR, ensureDir };
+/**
+ * 校准：把当前图层推 dx/dy 像素、按 scalePct 缩放（100 = 不缩放）。
+ * 只动「当前选中的那一层」—— 用户贴着看就是刚贴回来的那层，不用指名道姓。
+ */
+async function nudgeLayer(dx, dy, scalePct) {
+  const dir = ensureDir();
+  const taskId = 'adj_' + Date.now().toString(36);
+  return runTask('Nudge', [
+    taskId, dir, String(dx || 0), String(dy || 0), String(scalePct || 100),
+  ], 30000);
+}
+
+module.exports = { ping, exportSelection, placeResult, nudgeLayer, findPhotoshop, BRIDGE_DIR, ensureDir };
