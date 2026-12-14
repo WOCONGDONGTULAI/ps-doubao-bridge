@@ -227,13 +227,52 @@ function dayuPlace(taskId, outDir, imgPath, rectStr, selStr, maskMode) {
         var cw = b[2].value - b[0].value;
         var ch = b[3].value - b[1].value;
         if (!(cw > 0 && ch > 0)) throw new Error('图层尺寸异常');
+        var srcW = Math.round(cw), srcH = Math.round(ch);
 
-        // 豆包回来的是 1:1，按原选区尺寸压回去，比例就还原了
-        if (Math.abs(cw - W) > 0.5 || Math.abs(ch - H) > 0.5) {
-            lay.resize((W / cw) * 100, (H / ch) * 100, AnchorPosition.TOPLEFT);
+        // 等比贴回。豆包出图的比例常常不等于框选的比例（实测 1280×1920 贴 1801×1943），
+        // 老代码按 W/cw、H/ch 各算一个百分比 —— 那等于非等比拉伸，人像会被横向压扁，
+        // 观感上就更「糊」。现在统一乘同一个比例把矩形铺满，多出来的部分裁掉。
+        var sc = Math.max(W / cw, H / ch);
+        if (Math.abs(sc - 1) > 0.002) {
+            // 放大时用「两次立方（较锐利）」，缩小用默认，别让放大糊上加糊。
+            // 偏好读写都裹一层：万一某个 PS 版本不给这个字段，也不能因此贴不回去
+            var oldInterp = null;
+            try { oldInterp = app.preferences.interpolation; } catch (eI0) {}
+            try {
+                if (sc > 1 && oldInterp !== null) {
+                    try { app.preferences.interpolation = ResampleMethod.BICUBICSHARPER; } catch (eI1) {}
+                }
+                lay.resize(sc * 100, sc * 100, AnchorPosition.TOPLEFT);
+            } finally {
+                if (oldInterp !== null) {
+                    try { app.preferences.interpolation = oldInterp; } catch (eI2) {}
+                }
+            }
         }
         b = lay.bounds;
-        lay.translate(L - b[0].value, T - b[1].value);
+        // 摆到目标矩形的中心（铺满之后只在一个方向有富余）
+        lay.translate(
+            L + (W - (b[2].value - b[0].value)) / 2 - b[0].value,
+            T + (H - (b[3].value - b[1].value)) / 2 - b[1].value
+        );
+
+        // 铺满会把图层顶出矩形，框外的像素必须清掉 ——
+        // 不然「框选只改框内」这个承诺就破了（这是这个工具最核心的保证）
+        try {
+            doc.selection.select(
+                [[L, T], [L + W, T], [L + W, T + H], [L, T + H]],
+                SelectionType.REPLACE,
+                0,
+                false
+            );
+            doc.selection.invert();
+            doc.activeLayer = lay;
+            doc.selection.clear();
+            doc.selection.deselect();
+        } catch (eSelClr) {
+            try { doc.selection.deselect(); } catch (eD2) {}
+        }
+        b = lay.bounds;
 
         // 导入完成后的固定一步：加图层蒙版
         var applied = 'none';
@@ -250,7 +289,8 @@ function dayuPlace(taskId, outDir, imgPath, rectStr, selStr, maskMode) {
         b = lay.bounds;
         out = '{"ok":1,"bounds":[' + Math.round(b[0].value) + ',' + Math.round(b[1].value) +
               ',' + Math.round(b[2].value) + ',' + Math.round(b[3].value) + '],' +
-              '"mask":"' + dayuEsc(applied) + '","hasMask":' + hasMask + '}';
+              '"mask":"' + dayuEsc(applied) + '","hasMask":' + hasMask + ',' +
+              '"srcPx":[' + srcW + ',' + srcH + '],"scale":' + Math.round(sc * 1000) / 1000 + '}';
     } catch (e) {
         out = '{"ok":0,"error":"' + dayuEsc(e.message) + '"}';
         if (srcDoc) { try { srcDoc.close(SaveOptions.DONOTSAVECHANGES); } catch (e2) {} }
