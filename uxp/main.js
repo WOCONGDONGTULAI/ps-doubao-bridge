@@ -278,8 +278,12 @@ let lastPayload = null;
 
 function buildPayload(prompt) {
   // uploadScope=auto：PS 里框了矩形选框就只改框住那块，没框就改整幅。
-  // 这个判断得由 PS 侧的脚本做（面板这边读不到选区边界）
+  // 这个判断得由 PS 侧的脚本做（面板这边读不到选区边界）。
+  // tileFull：全图分块档位（high / mid / low；空 = 关闭整幅单张）。
+  // 只在「没框选区」时生效，框了选区后台会退回单张选区流程。
   const payload = { prompt: prompt, maskMode: el('maskMode').value, uploadScope: 'auto' };
+  const tile = el('tileMode') ? el('tileMode').value : '';
+  if (tile) payload.tileFull = tile;
   if (refFile && refFile.path) payload.ref = { path: refFile.path, name: refFile.name };
   return payload;
 }
@@ -539,7 +543,13 @@ function applyState(s) {
     const r = s.result;
     // 说清楚这次到底改了多大范围：框了选框就是「只改框内」，没框就是整幅。
     // 用户框完又按了 Ctrl+D 的情况不少，这里能把误操作直接亮出来
-    const scope = r.scope === 'sel' ? '只改框内' : '改整幅';
+    let scope = '改整幅';
+    if (r.scope === 'sel') scope = '只改框内';
+    else if (r.tiled) {
+      // 全图分块：把档位和块数写清楚，用户一眼知道这次是按哪一档、切了多少块跑出来的
+      const lb = r.tiled.label || r.tiled.tier || '';
+      scope = '全图分块 ' + lb + '·' + r.tiled.cols + '×' + r.tiled.rows + '=' + r.tiled.count + '块';
+    }
     const m = r.hasMask === 1 ? '已加蒙版' : '';
     // 豆包出图有尺寸上限（实测 1280×1920 上下）。框得越大，回来要放得越多，
     // 细节一定偏软 —— 把真实像素和放大倍数直接写在面板上，
@@ -553,7 +563,11 @@ function applyState(s) {
       }
     }
     const head = [r.rescued ? '回传完成' : '完成', scope, m].filter(Boolean).join(' · ');
-    setStep(soft ? head + '\n' + soft : head);
+    const lines = [head];
+    if (soft) lines.push(soft);
+    // 选了全图分块但画布上有选区：后台按选区优先走了单张流程，这里明说一句
+    if (r.tileSkip === 'selection') lines.push('画布上有选区，按框内改（全图分块没生效）');
+    setStep(lines.join('\n'));
     setRunning(false);
     showRetry(false);
     // 贴完之后把两个出口都留在眼前：再贴一次（回传），或者直接推那一层（校准行）。
@@ -608,6 +622,7 @@ function setCompact(on, save) {
   el('btnShow').style.display = on ? 'none' : 'inline-block';
   el('btnPing').style.display = on ? 'none' : 'inline-block';
   el('maskMode').style.display = on ? 'none' : '';
+  el('tileMode').style.display = on ? 'none' : '';
   el('foot').style.display = on ? 'none' : '';
   if (on) syncShowBtn();
   el('prompt').style.height = on ? '54px' : '96px';
@@ -743,6 +758,15 @@ function init() {
     if (saved) el('maskMode').value = saved;
   } catch (e) {}
 
+  // 全图分块档位：记住上次选的档，下次打开面板不用重选
+  el('tileMode').addEventListener('change', () => {
+    try { localStorage.setItem('doubaoFullTile', el('tileMode').value); } catch (e) {}
+  });
+  try {
+    const savedTile = localStorage.getItem('doubaoFullTile');
+    if (savedTile && ['high', 'mid', 'low'].indexOf(savedTile) >= 0) el('tileMode').value = savedTile;
+  } catch (e) {}
+
   // 诊断：查「描述框打不进字」到底是按键没到、还是到了但值没变。
   // 排查完这段可以直接删，不影响功能
   let lastLog = 0;
@@ -820,7 +844,7 @@ function init() {
 
   // 面板一加载就报个到：后台日志里能看到「panel v30」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=31').catch(() => {});
+  fetch(BASE + '/hi?v=32').catch(() => {});
 }
 
 init();
