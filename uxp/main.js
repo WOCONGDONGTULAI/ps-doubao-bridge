@@ -284,6 +284,8 @@ function buildPayload(prompt) {
   const payload = { prompt: prompt, maskMode: el('maskMode').value, uploadScope: 'auto' };
   const tile = el('tileMode') ? el('tileMode').value : '';
   if (tile) payload.tileFull = tile;
+  // 自动对位：默认开；只有明确选了 off 才关
+  payload.autoAlign = !(el('autoAlign') && el('autoAlign').value === 'off');
   if (refFile && refFile.path) payload.ref = { path: refFile.path, name: refFile.name };
   return payload;
 }
@@ -569,6 +571,23 @@ function applyState(s) {
     if (r.tileSkip === 'selection') lines.push('画布上有选区，按框内改（全图分块没生效）');
     // 带了参考图：分块会被参考图的画幅/内容带跑（实测方形切片回来 2:3 人像），后台自动改走整幅单张
     if (r.tileSkip === 'ref') lines.push('带了参考图，按整幅单张改（全图分块没生效：分块会被参考图带跑）');
+    // 自动对位结果：对上了就说清缩了多少、挪了多少；没对上只提示一句，不吓人
+    if (r.align) {
+      if (r.align.applied) {
+        const a = r.align;
+        const bits = [];
+        if (Math.abs(a.s - 1) >= 0.002) {
+          const pct = Math.abs(a.s - 1) * 100;
+          bits.push((a.s < 1 ? '缩小 ' : '放大 ') + (Math.round(pct * 10) / 10) + '%');
+        }
+        if (Math.abs(a.dx) >= 1 || Math.abs(a.dy) >= 1) {
+          bits.push('平移 x ' + Math.round(a.dx) + 'px / y ' + Math.round(a.dy) + 'px');
+        }
+        lines.push('已自动对位：回图' + (bits.length ? bits.join('、') : '与原图一致'));
+      } else if (r.align.why === 'low-corr' || r.align.why === 'unsafe') {
+        lines.push('自动对位没生效（拿不准位置），按原样贴回；可用下面的校准微调');
+      }
+    }
     setStep(lines.join('\n'));
     setRunning(false);
     showRetry(false);
@@ -625,6 +644,7 @@ function setCompact(on, save) {
   el('btnPing').style.display = on ? 'none' : 'inline-block';
   el('maskMode').style.display = on ? 'none' : '';
   el('tileMode').style.display = on ? 'none' : '';
+  if (el('autoAlign')) el('autoAlign').style.display = on ? 'none' : '';
   el('foot').style.display = on ? 'none' : '';
   if (on) syncShowBtn();
   el('prompt').style.height = on ? '54px' : '96px';
@@ -769,6 +789,17 @@ function init() {
     if (savedTile && ['high', 'mid', 'low'].indexOf(savedTile) >= 0) el('tileMode').value = savedTile;
   } catch (e) {}
 
+  // 自动对位开关：记住上次选择
+  if (el('autoAlign')) {
+    el('autoAlign').addEventListener('change', () => {
+      try { localStorage.setItem('doubaoAutoAlign', el('autoAlign').value); } catch (e) {}
+    });
+    try {
+      const savedAlign = localStorage.getItem('doubaoAutoAlign');
+      if (savedAlign === 'off' || savedAlign === 'on') el('autoAlign').value = savedAlign;
+    } catch (e) {}
+  }
+
   // 诊断：查「描述框打不进字」到底是按键没到、还是到了但值没变。
   // 排查完这段可以直接删，不影响功能
   let lastLog = 0;
@@ -846,7 +877,7 @@ function init() {
 
   // 面板一加载就报个到：后台日志里能看到「panel v30」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=36').catch(() => {});
+  fetch(BASE + '/hi?v=37').catch(() => {});
 }
 
 init();
