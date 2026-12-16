@@ -9,8 +9,8 @@ const PARTITION = 'persist:doubao';
 
 // ---------------- 全图分块三档 ----------------
 // tile = 每块长边上限（px），overlap = 相邻块的重叠像素（重叠区拼合时羽化过渡）。
-// 块越小越清晰，但块数越多、等得越久：豆包一张约 2.5～3 分钟，而且只能串行。
-// 以 3648×5472 为例：高 4×6=24 块 ≈ 60～70 分钟；中 3×4=12 块 ≈ 30～36 分钟；低 2×3=6 块 ≈ 15～18 分钟。
+// 块越小越清晰，但块数越多、等得越久：豆包一张实测约 18～30 秒，而且只能串行。
+// 以 5472×3648 为例（含开新对话/上传/下载每块约 25～35 秒）：高 6×4=24 块 ≈ 12～15 分钟；中 4×3=12 块 ≈ 6～8 分钟；低 3×2=6 块 ≈ 3～4 分钟。
 const TILE_TIERS = {
   high: { key: 'high', label: '高', tile: 1024, overlap: 96 },
   mid: { key: 'mid', label: '中', tile: 1536, overlap: 96 },
@@ -162,9 +162,10 @@ async function inPage(code, wc, timeoutMs) {
   );
 }
 
-// ---------------- 每块新开一个对话 ----------------
-// 分块模式下，每块都在「全新的对话」里发：同一对话里连着发十几块，豆包会把前面几块当成上下文，
-// 越往后越容易被前一块带偏（构图、色调跟着前面走），拼回去接缝就对不上。
+// ---------------- 一张图开一次新对话 ----------------
+// 分块模式下，**一整张图**（它的全部块）只开一次新对话：先离开豆包之前那段旧对话，
+// 然后这张图的所有块按顺序在同一个新对话里连着发完，块与块之间保留上下文、前后衔接。
+// 不是每块都另开（那会把刚建立的上下文又清掉）。
 // 先点页面上的「新对话」；点不动就把豆包页切回起始地址（/chat/），
 // 两种路都要等到编辑器+输入框出来、页面上没有旧生成图/旧附件，才算干净的新对话。
 const NEW_CHAT_URL = 'https://www.doubao.com/chat/';
@@ -451,7 +452,7 @@ async function clickSend(wc) {
 //     否则会傻等到超时，用户只看到「超时」，根本不知道锅在豆包那边
 //  2. 判断「新错误」靠消息条数变化，不能只比文字：豆包每次的错误文案一模一样，
 //     重试时文本没变会被当成旧消息，又白等一轮
-//  3. 正常出图约 2 分 46 秒（实测），超时给到 5 分钟
+//  3. 正常出图实测约 18～30 秒（今天三次 18.2 / 19.4 / 27.9 秒），超时给 5 分钟留足余量
 const RESULT_TIMEOUT = 300000;
 const ERR_RE = /出了点问题|请稍后重试|生成失败|无法生成|换个描述|试试别的描述|内容不合规/;
 
@@ -801,7 +802,7 @@ async function runTiled(opts, tier, tierKey, probe, step, shouldAbort, wc) {
   const rectFull = [0, 0, docW, docH];
 
   // 断点续跑：同一档位 + 同一句描述 + 同一画布尺寸 + 上次还没贴完，而且切好的块都还在，
-  // 就跳过已经跑完的块（每块两三分钟，12 块跑到第 10 块失败不能从头再来）
+  // 就跳过已经跑完的块（每块半分钟上下，12 块跑到第 10 块失败也不用从头再来）
   let job = null;
   const prev = loadJob(true);
   const prevOk = prev && prev.placed !== true &&
@@ -874,6 +875,16 @@ async function runTiled(opts, tier, tierKey, probe, step, shouldAbort, wc) {
     ts: Date.now(),
   });
 
+  // 一整张图只开一次新对话（不是每块都开）：整张图的块在这个新对话里按顺序连着发，
+  // 块与块之间保留上下文、前后衔接连贯。断点续跑时沿用上次那段对话，不再另开。
+  if (prevOk) {
+    log('tile resume：沿用上次那段豆包对话继续发剩下的块');
+  } else {
+    step('开新对话（这张图 ' + total + ' 块都在这个新对话里发）…');
+    await newChat(wc, shouldAbort);
+    checkAbort();
+  }
+
   for (let k = 0; k < total; k++) {
     const t = job.tiles[k];
     const prevDone = job.done[String(t.i)];
@@ -883,11 +894,6 @@ async function runTiled(opts, tier, tierKey, probe, step, shouldAbort, wc) {
     }
     checkAbort();
     const tag = '第 ' + (k + 1) + '/' + total + ' 块';
-
-    // 每块都在全新的豆包对话里发：不让上一块的上下文带偏这一块
-    step(tag + ' · 开新对话…');
-    await newChat(wc, shouldAbort);
-    checkAbort();
 
     step(tag + ' · 发给豆包…');
     let base64 = '';
@@ -1023,7 +1029,7 @@ async function pageImages(wc, beforeUrls) {
  *
  * 为什么需要它：贴回那一步失败的原因几乎都在 PS 侧（弹着对话框、脚本被拦、
  * 超时、用户点了取消），而图其实已经在我们手里了。没有这个按钮，用户唯一
- * 的出路是让豆包重画一遍 —— 多等 2～3 分钟，而且题图还会变。
+ * 的出路是让豆包重画一遍 —— 多等几十秒，而且题图还会变。
  *
  * 与 runFlow 的区别：不碰豆包输入框、不发消息，只做「取图 + 贴回」两件事。
  */
