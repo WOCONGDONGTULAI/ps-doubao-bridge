@@ -4,6 +4,7 @@ const path = require('node:path');
 const { session, webContents, nativeImage } = require('electron');
 const bridge = require('./ps/bridge');
 const stitch = require('./stitch');
+const align = require('./align');
 
 const PARTITION = 'persist:doubao';
 
@@ -719,7 +720,51 @@ async function runSingle(opts) {
     log('生成图 ' + dl.w + '×' + dl.h + ' 小于贴回 ' + needLong + 'px，需放大 ' + upscale.toFixed(1) + '×，细节会偏软');
   }
 
+  // 自动对位（默认开）：豆包是整幅重新画，人物常被放大/挪位（实测 3648×5472 上放大 4.5%、
+  // 右移 95px、上移 152px）。贴回前拿导出的原图做配准，求缩放+平移把主体对回原图位置；
+  // 没把握（相似度不足 / 变化太大）就原样贴回，不乱动
+  let placedFile = file;
+  let alignInfo = null;
+  if (opts.autoAlign !== false) {
+    checkAbort();
+    step('自动对位（对齐原图主体位置）…');
+    try {
+      const est = await align.estimate(ex.png, file, ex.rect[2], ex.rect[3]);
+      log('align est ' + JSON.stringify(est));
+      if (est && est.apply) {
+        const af = path.join(bridge.ensureDir(), 'aligned_' + Date.now().toString(36) + '.png');
+        await stitch.bakeAligned({
+          imgFile: file,
+          outW: Number(ex.rect[2]),
+          outH: Number(ex.rect[3]),
+          s: est.s,
+          dx: est.dx,
+          dy: est.dy,
+        }, af);
+        placedFile = af;
+        alignInfo = {
+          applied: true,
+          s: Math.round(est.s * 1000) / 1000,
+          dx: Math.round(est.dx),
+          dy: Math.round(est.dy),
+          corr: Math.round(est.corr * 1000) / 1000,
+        };
+      } else {
+        alignInfo = {
+          applied: false,
+          why: (est && est.why) || 'no-gain',
+          corr: est ? Math.round(est.corr * 1000) / 1000 : 0,
+        };
+      }
+    } catch (eA) {
+      const msg = eA && eA.message ? eA.message : String(eA);
+      log('align fail: ' + msg);
+      alignInfo = { applied: false, why: 'error: ' + msg };
+    }
+  }
+
   // 图到手就立刻记账 —— 从这一行往后，最坏情况也只是「没贴回」，不会「白跑一单」
+  // 同时记下对位后的文件：失败后点「回传」直接用对好位的那张，不再漂一次
   saveShot({
     file,
     w: dl.w,
@@ -730,6 +775,10 @@ async function runSingle(opts) {
     needLong,
     maskMode,
     beforeUrls: before,
+    selPng: ex.png,
+    autoAlign: opts.autoAlign !== false,
+    align: alignInfo,
+    alignFile: placedFile !== file ? placedFile : null,
     placed: false,
     ts: Date.now(),
   });
@@ -740,7 +789,7 @@ async function runSingle(opts) {
   // 只传选区时，回来的图层本身就严格等于框住那一块，
   // 「只保留选区内」的蒙版在这里等于全白，还会因为坐标取整把边缘啃掉 1px ——
   // 这种情况一律用「显示全部」，让蒙版留给用户自己用画笔修
-  const placed = await bridge.placeResult(file, ex.rect, ex.sel, maskMode);
+  const placed = await bridge.placeResult(placedFile, ex.rect, ex.sel, maskMode);
   log('placed ' + JSON.stringify(placed));
   markPlaced(placed);
 
@@ -758,6 +807,7 @@ async function runSingle(opts) {
     resultPx: [dl.w, dl.h],
     needPx: needLong,
     upscale: Number(upscale.toFixed(2)),
+    align: alignInfo,
   };
 }
 
@@ -1091,6 +1141,11 @@ async function rescue(opts) {
     h = dl.h;
   }
 
+  // 上一单做过自动对位：回传就直接贴对好位的那张，别再漂一次
+  if (shot.alignFile && fs.existsSync(shot.alignFile)) {
+    file = shot.alignFile;
+  }
+
   checkAbort();
   step('贴回图层并加蒙版…');
   const placed = await bridge.placeResult(file, shot.rect, shot.sel, shot.maskMode || 'clip');
@@ -1120,6 +1175,7 @@ async function rescue(opts) {
     resultPx: [w, h],
     needPx: needLong,
     upscale: Number(upscale.toFixed(2)),
+    align: shot.align || null,
   };
 }
 
