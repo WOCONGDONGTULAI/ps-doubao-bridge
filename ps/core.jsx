@@ -341,6 +341,162 @@ function dayuNudge(taskId, outDir, dxStr, dyStr, scaleStr) {
     dayuW(outDir + '/' + taskId + '.json', out);
 }
 
+// ---------------- 全图分块 ----------------
+// 大画布整幅发给豆包，回来只有 1280×1920 左右，贴回要放大好几倍，糊。
+// 按画布像素切成若干正方形块（带 overlap 重叠），每块单独发豆包，回来再拼成整图，
+// 每块都能用足豆包的分辨率上限。
+// 判断和 dayuExport 完全一致：整张画布全选、1px 误点都不算选区。
+function dayuAxisCount(dim, tileLong, ov) {
+    if (dim <= tileLong) return 1;
+    return Math.ceil((dim - ov) / (tileLong - ov));
+}
+
+function dayuAxisTile(dim, n, ov) {
+    if (n <= 1) return dim;
+    var t = Math.ceil((dim + (n - 1) * ov) / n);
+    if (t > dim) t = dim;
+    return t;
+}
+
+function dayuTilePos(dim, t, n, i) {
+    if (n <= 1) return 0;
+    if (i <= 0) return 0;
+    if (i >= n - 1) return dim - t;
+    return Math.round((dim - t) * i / (n - 1));
+}
+
+// 轻量探测：只回报画布尺寸 + 有没有有效选区 + 选区矩形，不导出图
+function dayuProbe(taskId, outDir) {
+    var out = '{"ok":0,"error":"unknown"}';
+    var oldUnits = app.preferences.rulerUnits;
+    var oldDialogs = app.displayDialogs;
+    try {
+        app.preferences.rulerUnits = Units.PIXELS;
+        app.displayDialogs = DialogModes.NO;
+        if (app.documents.length < 1) throw new Error('Photoshop 里没有打开的文档');
+        var doc = app.activeDocument;
+        var docW = Math.round(doc.width.value);
+        var docH = Math.round(doc.height.value);
+        var l = 0, t = 0, r = docW, b = docH, hasSel = 0;
+        try {
+            var sb = doc.selection.bounds;
+            var sl = sb[0].value, st = sb[1].value, sr = sb[2].value, sbb = sb[3].value;
+            if (sr - sl >= 2 && sbb - st >= 2) {
+                l = Math.round(sl); t = Math.round(st);
+                r = Math.round(sr); b = Math.round(sbb);
+                if (l < 0) l = 0;
+                if (t < 0) t = 0;
+                if (r > docW) r = docW;
+                if (b > docH) b = docH;
+                if (r - l < docW - 1 || b - t < docH - 1) hasSel = 1;
+            }
+        } catch (eSel) { hasSel = 0; }
+        out = '{"ok":1,"doc":[' + docW + ',' + docH + '],"hasSel":' + hasSel +
+              ',"sel":[' + l + ',' + t + ',' + r + ',' + b + ']}';
+    } catch (e) {
+        out = '{"ok":0,"error":"' + dayuEsc(e.message) + '"}';
+    }
+    try { app.preferences.rulerUnits = oldUnits; } catch (e2) {}
+    try { app.displayDialogs = oldDialogs; } catch (e3) {}
+    dayuW(outDir + '/' + taskId + '.json', out);
+}
+
+// 把当前文档按像素切成网格 PNG。
+// 有有效选区时只回报 hasSel=1，不切图 —— 选区优先，由后台退回「只改框内」。
+// 块尽量切成正方形：豆包出图比例是固定几种，方形最稳，贴回时不会被裁掉一条导致接缝错位。
+function dayuExportTiles(taskId, outDir, tileLongStr, overlapStr) {
+    var out = '';
+    var ok = 0;
+    var err = '';
+    var oldUnits = app.preferences.rulerUnits;
+    var oldDialogs = app.displayDialogs;
+    var dup = null;
+    try {
+        app.preferences.rulerUnits = Units.PIXELS;
+        app.displayDialogs = DialogModes.NO;
+        if (app.documents.length < 1) throw new Error('Photoshop 里没有打开的文档');
+
+        var doc = app.activeDocument;
+        var docW = Math.round(doc.width.value);
+        var docH = Math.round(doc.height.value);
+
+        var hasSel = 0;
+        var selL = 0, selT = 0, selR = docW, selB = docH;
+        try {
+            var sb = doc.selection.bounds;
+            var sl = sb[0].value, st = sb[1].value, sr = sb[2].value, sbb = sb[3].value;
+            if (sr - sl >= 2 && sbb - st >= 2) {
+                selL = Math.round(sl); selT = Math.round(st);
+                selR = Math.round(sr); selB = Math.round(sbb);
+                if (selL < 0) selL = 0;
+                if (selT < 0) selT = 0;
+                if (selR > docW) selR = docW;
+                if (selB > docH) selB = docH;
+                if (selR - selL < docW - 1 || selB - selT < docH - 1) hasSel = 1;
+            }
+        } catch (eSel) { hasSel = 0; }
+
+        if (hasSel) {
+            out = '{"ok":1,"hasSel":1,"doc":[' + docW + ',' + docH + '],"sel":[' +
+                  selL + ',' + selT + ',' + selR + ',' + selB + ']}';
+            ok = 1;
+        } else {
+            var tileLong = parseFloat(tileLongStr) || 1536;
+            if (tileLong < 256) tileLong = 256;
+            var ov = parseFloat(overlapStr);
+            if (!(ov > 0)) ov = 96;
+            if (ov > Math.round(tileLong * 0.4)) ov = Math.round(tileLong * 0.4);
+
+            var cols = dayuAxisCount(docW, tileLong, ov);
+            var rows = dayuAxisCount(docH, tileLong, ov);
+            var tw = dayuAxisTile(docW, cols, ov);
+            var th = dayuAxisTile(docH, rows, ov);
+            var T = Math.max(tw, th);
+            if (T > tileLong) T = tileLong;
+            tw = Math.min(T, docW);
+            th = Math.min(T, docH);
+
+            var items = [];
+            var idx = 0;
+            for (var row = 0; row < rows; row++) {
+                var yy = dayuTilePos(docH, th, rows, row);
+                for (var col = 0; col < cols; col++) {
+                    var xx = dayuTilePos(docW, tw, cols, col);
+                    dup = doc.duplicate('dayu_tile_' + taskId);
+                    try { dup.selection.deselect(); } catch (eD) {}
+                    dup.crop([xx, yy, xx + tw, yy + th]);
+                    var pngPath = outDir + '/tile_' + taskId + '_' + col + '_' + row + '.png';
+                    dup.saveAs(new File(pngPath), new PNGSaveOptions(), true, Extension.LOWERCASE);
+                    dup.close(SaveOptions.DONOTSAVECHANGES);
+                    dup = null;
+                    app.activeDocument = doc;
+                    items.push('{"i":' + idx +
+                        ',"col":' + col + ',"row":' + row +
+                        ',"x":' + xx + ',"y":' + yy +
+                        ',"w":' + tw + ',"h":' + th +
+                        ',"png":"' + dayuEsc(pngPath) + '"}');
+                    idx++;
+                }
+            }
+            out = '{"ok":1,"hasSel":0' +
+                ',"doc":[' + docW + ',' + docH + ']' +
+                ',"tileLong":' + tileLong +
+                ',"overlap":' + ov +
+                ',"tilePx":[' + tw + ',' + th + ']' +
+                ',"cols":' + cols + ',"rows":' + rows +
+                ',"tiles":[' + items.join(',') + ']}';
+            ok = 1;
+        }
+    } catch (e) {
+        err = e.message + ' @line ' + e.line;
+        if (dup) { try { dup.close(SaveOptions.DONOTSAVECHANGES); } catch (e2) {} }
+    }
+    try { app.preferences.rulerUnits = oldUnits; } catch (e3) {}
+    try { app.displayDialogs = oldDialogs; } catch (e4) {}
+    if (!ok) out = '{"ok":0,"error":"' + dayuEsc(err) + '"}';
+    dayuW(outDir + '/' + taskId + '.json', out);
+}
+
 // ---------------- 连接自检 ----------------
 function dayuPing(taskId, outDir) {
     var s = '{"ok":1,"version":"' + dayuEsc(app.version) + '","docs":' + app.documents.length + '}';
