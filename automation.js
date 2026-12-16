@@ -162,6 +162,130 @@ async function inPage(code, wc, timeoutMs) {
   );
 }
 
+// ---------------- 每块新开一个对话 ----------------
+// 分块模式下，每块都在「全新的对话」里发：同一对话里连着发十几块，豆包会把前面几块当成上下文，
+// 越往后越容易被前一块带偏（构图、色调跟着前面走），拼回去接缝就对不上。
+// 先点页面上的「新对话」；点不动就把豆包页切回起始地址（/chat/），
+// 两种路都要等到编辑器+输入框出来、页面上没有旧生成图/旧附件，才算干净的新对话。
+const NEW_CHAT_URL = 'https://www.doubao.com/chat/';
+
+// 读当前页面「干不干净」：编辑器在不在、有没有旧生成图 / 旧附件 / 旧消息
+async function chatFreshness(wc) {
+  let raw = '';
+  try {
+    raw = await inPage(`(function(){
+      var ed = document.querySelector('div.tiptap.ProseMirror') || document.querySelector('[contenteditable="true"]');
+      var inp = document.querySelector('[data-testid="chat_input"]');
+      var gens = [].slice.call(document.querySelectorAll('img')).filter(function(i){ return /rc_gen_image/.test(i.src||''); }).length;
+      var msgs = document.querySelectorAll('[data-testid="message_text_content"]').length;
+      var atts = inp ? inp.querySelectorAll('img[src^="blob:"]').length : 0;
+      return JSON.stringify({
+        path: location.pathname,
+        ready: document.readyState,
+        ed: !!ed,
+        input: !!inp,
+        msgs: msgs,
+        gens: gens,
+        atts: atts
+      });
+    })()`, wc, 8000);
+  } catch (e) {
+    return null;
+  }
+  try { return JSON.parse(raw); } catch (e) { return null; }
+}
+
+// 干净的新对话：编辑器就绪，且页面上没有生成过的图、没有挂着待发的附件。
+// 旧文本消息不作硬性要求 —— 新会话的欢迎语也可能被豆包塞进 message_text_content
+function isFreshChat(st) {
+  return !!(st && st.ed && st.gens === 0 && st.atts === 0);
+}
+
+async function waitFreshChat(wc, timeoutMs, shouldAbort) {
+  const started = Date.now();
+  let last = null;
+  while (Date.now() - started < timeoutMs) {
+    if (shouldAbort && shouldAbort()) throw abortError();
+    const st = await chatFreshness(wc);
+    if (st) last = st;
+    if (isFreshChat(st)) return st;
+    await sleep(500);
+  }
+  log('waitFreshChat 超时，最后状态 ' + JSON.stringify(last));
+  return null;
+}
+
+// 点页面上的「新对话」按钮。豆包改版/侧栏收起时可能找不到，返回 '' 由调用方走重载兜底
+async function clickNewChat(wc) {
+  try {
+    const raw = await inPage(`(function(){
+      function visible(el) {
+        if (!el) return false;
+        var r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) return false;
+        var s = getComputedStyle(el);
+        return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
+      }
+      // 1) 常见的 data-testid
+      var ids = ['create_conversation_button', 'new_chat_button', 'new_conversation_button', 'new_chat', 'create_conversation'];
+      for (var i = 0; i < ids.length; i++) {
+        var el = document.querySelector('[data-testid="' + ids[i] + '"]');
+        if (visible(el)) { el.click(); return JSON.stringify({ok:true, how:'testid:' + ids[i]}); }
+      }
+      // 2) 按文字找按钮 / 链接 / role=button / tabindex
+      var labels = ['新对话', '新建对话', '开启新对话', '新聊天', '新会话', '发起新对话'];
+      var nodes = document.querySelectorAll('button, a, [role="button"], [tabindex]');
+      for (var k = 0; k < nodes.length; k++) {
+        var n = nodes[k];
+        var t = (n.innerText || n.getAttribute('aria-label') || n.title || '').replace(/\\s+/g, '');
+        if (!t || t.length > 8 || labels.indexOf(t) < 0) continue;
+        if (!visible(n)) continue;
+        n.click();
+        return JSON.stringify({ok:true, how:'text:' + t});
+      }
+      // 3) 兜底：类名里带 new-chat / new_chat 的
+      var cls = document.querySelectorAll('[class*="new-chat"], [class*="newChat"], [class*="new_chat"]');
+      for (var j = 0; j < cls.length; j++) {
+        if (visible(cls[j])) { cls[j].click(); return JSON.stringify({ok:true, how:'class'}); }
+      }
+      return JSON.stringify({ok:false});
+    })()`, wc, 8000);
+    const r = JSON.parse(raw);
+    return r.ok ? r.how : '';
+  } catch (e) {
+    log('clickNewChat 异常: ' + (e && e.message));
+    return '';
+  }
+}
+
+// 开一个干净的新对话，返回 'already' | 'testid:...' | 'text:...' | 'class' | 'reload'
+async function newChat(wc, shouldAbort) {
+  const checkAbort = () => { if (shouldAbort && shouldAbort()) throw abortError(); };
+  checkAbort();
+
+  const cur = await chatFreshness(wc);
+  if (isFreshChat(cur)) {
+    log('newChat: 当前已是新对话，不用动');
+    return 'already';
+  }
+
+  const how = await clickNewChat(wc);
+  log('newChat click=' + (how || 'not-found'));
+  if (how) {
+    const st = await waitFreshChat(wc, 12000, shouldAbort);
+    if (st) { log('newChat ready(' + how + ') path=' + st.path); return how; }
+  }
+
+  // 点不动就直接把页面切回起始地址：等同于点「新对话」，只是要重载一次页面
+  checkAbort();
+  log('newChat fallback loadURL ' + NEW_CHAT_URL);
+  try { await wc.loadURL(NEW_CHAT_URL); } catch (e) { log('newChat loadURL 异常: ' + (e && e.message)); }
+  const st = await waitFreshChat(wc, 40000, shouldAbort);
+  if (st) { log('newChat ready(reload) path=' + st.path); return 'reload'; }
+
+  throw new Error('豆包没能开出干净的新对话（页面还停在上一块），点「重试」接着跑，或把「豆包」窗口点开看一眼');
+}
+
 // 把图片写成 File 塞进 page 里已有的 input[type=file]
 // files: [{base64, name, type}] —— 支持一次塞多张（豆包的 input 是 multiple 的），
 // 顺序就是附件顺序：参考图在前、待改的图在后
@@ -760,6 +884,11 @@ async function runTiled(opts, tier, tierKey, probe, step, shouldAbort, wc) {
     checkAbort();
     const tag = '第 ' + (k + 1) + '/' + total + ' 块';
 
+    // 每块都在全新的豆包对话里发：不让上一块的上下文带偏这一块
+    step(tag + ' · 开新对话…');
+    await newChat(wc, shouldAbort);
+    checkAbort();
+
     step(tag + ' · 发给豆包…');
     let base64 = '';
     try {
@@ -1047,4 +1176,4 @@ async function rescueTiled(shot, step, shouldAbort, checkAbort) {
   };
 }
 
-module.exports = { runFlow, rescue, shotInfo, findGuest, inPage, downloadImage, TILE_TIERS };
+module.exports = { runFlow, rescue, shotInfo, findGuest, inPage, downloadImage, TILE_TIERS, newChat, chatFreshness };
