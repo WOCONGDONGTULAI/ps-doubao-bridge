@@ -46,6 +46,14 @@
     <option value="low">低 · 2048/块（最快）</option>
   </select>
 
+  <!-- 自动对位：豆包是整幅重画，人物常被放大/挪位；贴回前自动和原图配准，
+       把回图缩放平移回原图位置。置信度不够就原样贴回，不乱动 -->
+  <div class="label">自动对位</div>
+  <select id="autoAlign">
+    <option value="on">开 · 自动对齐原图位置（推荐）</option>
+    <option value="off">关 · 原样贴回</option>
+  </select>
+
   <div class="runrow">
     <button id="btnRun" class="primary">执行</button>
     <button id="btnRescue" class="rescue" title="把上一单拿到的图重新贴回 PS（不再让豆包重画）">回传</button>
@@ -68,7 +76,7 @@
 
   <div class="foot" id="foot">
     <span id="footHint">框住哪就只改哪 · 不框就按档位改整幅</span>
-    <span class="ver" id="ver">v36</span>
+    <span class="ver" id="ver">v37</span>
   </div>
 
   <script src="main.js"></script>
