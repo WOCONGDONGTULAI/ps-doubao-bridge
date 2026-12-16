@@ -101,14 +101,34 @@ async function exportSelection(scope) {
 }
 
 /**
+ * 轻量探测当前文档：画布尺寸 + 有没有有效选区（不导出图）
+ */
+async function probe() {
+  const dir = ensureDir();
+  const taskId = 'probe_' + Date.now().toString(36);
+  return runTask('Probe', [taskId, dir], 15000);
+}
+
+/**
+ * 全图分块：把当前文档按像素切成网格 PNG。
+ * 有有效选区时不会切图，返回 { hasSel: 1 }，调用方退回单张选区流程。
+ */
+async function exportTiles(tileLong, overlap) {
+  const dir = ensureDir();
+  const taskId = 'tiles_' + Date.now().toString(36);
+  return runTask('ExportTiles', [taskId, dir, String(tileLong || 1536), String(overlap || 96)], 600000);
+}
+
+/**
  * 贴回生成图，并在导入完成后加图层蒙版。
  * maskMode: 'none' | 'reveal' | 'clip'
+ * timeoutMs: 分块拼出来的整图可能有几十 MB，PS 打开需要更久，可由调用方放宽
  */
-async function placeResult(imgPath, rect, sel, maskMode) {
+async function placeResult(imgPath, rect, sel, maskMode, timeoutMs) {
   const dir = ensureDir();
   const taskId = 'gen_' + Date.now().toString(36);
   const mode = ['none', 'reveal', 'clip'].includes(maskMode) ? maskMode : 'clip';
-  return runTask('Place', [taskId, dir, imgPath, rect, sel, mode], 60000);
+  return runTask('Place', [taskId, dir, imgPath, rect, sel, mode], timeoutMs || 60000);
 }
 
 /**
@@ -123,4 +143,4 @@ async function nudgeLayer(dx, dy, scalePct) {
   ], 30000);
 }
 
-module.exports = { ping, exportSelection, placeResult, nudgeLayer, findPhotoshop, BRIDGE_DIR, ensureDir };
+module.exports = { ping, probe, exportSelection, exportTiles, placeResult, nudgeLayer, findPhotoshop, BRIDGE_DIR, ensureDir };
