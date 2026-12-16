@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8" /></head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// 由 stitch.js 在隐藏窗口里调用：按原坐标把每块画回整图，重叠区线性羽化。
+// 拼合规则和 dayuPlace 一致：每块等比铺满自己的矩形（cover），多出来的部分裁掉。
+window.dyStitch = async function (spec) {
+  var c = document.getElementById('c');
+  c.width = spec.w;
+  c.height = spec.h;
+  var ctx = c.getContext('2d');
+  // 垫一层黑底：万一某块边缘被羽化到全透明，也不会露出透明棋盘格
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, spec.w, spec.h);
+
+  function load(src) {
+    return new Promise(function (res, rej) {
+      var im = new Image();
+      im.onload = function () { res(im); };
+      im.onerror = function () { rej(new Error('读不到这一块: ' + src)); };
+      im.src = src;
+    });
+  }
+
+  // 按行优先顺序画：左边的块、上边的块先铺底，后面的块在重叠区淡入盖上去
+  var tiles = spec.tiles.slice().sort(function (a, b) {
+    return (a.row - b.row) || (a.col - b.col);
+  });
+
+  for (var k = 0; k < tiles.length; k++) {
+    var t = tiles[k];
+    var img = await load(t.url);
+
+    var off = document.createElement('canvas');
+    off.width = t.w;
+    off.height = t.h;
+    var o = off.getContext('2d');
+    var sc = Math.max(t.w / img.naturalWidth, t.h / img.naturalHeight);
+    var dw = img.naturalWidth * sc;
+    var dh = img.naturalHeight * sc;
+    o.drawImage(img, (t.w - dw) / 2, (t.h - dh) / 2, dw, dh);
+
+    if (t.fl > 0 || t.ft > 0) {
+      // destination-in：只保留「渐变不透明」的部分，等于把块边缘淡出
+      o.globalCompositeOperation = 'destination-in';
+      if (t.fl > 0) {
+        var g = o.createLinearGradient(0, 0, t.fl, 0);
+        g.addColorStop(0, 'rgba(0,0,0,0)');
+        g.addColorStop(1, 'rgba(0,0,0,1)');
+        o.fillStyle = g;
+        o.fillRect(0, 0, t.w, t.h);
+      }
+      if (t.ft > 0) {
+        var g2 = o.createLinearGradient(0, 0, 0, t.ft);
+        g2.addColorStop(0, 'rgba(0,0,0,0)');
+        g2.addColorStop(1, 'rgba(0,0,0,1)');
+        o.fillStyle = g2;
+        o.fillRect(0, 0, t.w, t.h);
+      }
+    }
+    ctx.drawImage(off, t.x, t.y);
+  }
+  return c.toDataURL('image/png');
+};
+</script>
+</body>
+</html>
