@@ -785,6 +785,15 @@ async function runFlow(opts) {
     const r = await runSingle(opts);
     return Object.assign({}, r, { tileSkip: 'selection' });
   }
+  // 带参考图不走分块：实测每块都带参考图发过去时，豆包会按参考图的画幅比例出图
+  // （切片 1888×1888 方形，回来却是 1280×1920 竖图，拼合只能裁掉上下 1/4），
+  // 而且会把参考图里的人/场景重画进来（白墙块回来一张全身站姿人像）。
+  // 「只换背景、人物不变」这类整图语义任务本来就该整张发，切块必崩 —— 退回整幅单张。
+  if (opts.ref && (opts.ref.base64 || opts.ref.path)) {
+    log('tileFull=' + tierKey + ' 但带了参考图，退回整幅单张（参考图分块会被参考图带跑）');
+    const r = await runSingle(opts);
+    return Object.assign({}, r, { tileSkip: 'ref' });
+  }
   checkAbort();
   return runTiled(opts, tier, tierKey, probe, step, shouldAbort, wc);
 }
@@ -938,6 +947,19 @@ async function runTiled(opts, tier, tierKey, probe, step, shouldAbort, wc) {
     checkAbort();
     step(tag + ' · 下载生成图…');
     const dl = await downloadImage(got.pool.length ? got.pool : [url], Math.max(t.w, t.h));
+    // 回图比例必须和切片一致：豆包被别的画幅带跑时（比如带着参考图，方形切片回来 1280×1920）
+    // 拼回去会被裁掉一大半，画面直接废掉 —— 与其拼出一张错的，不如现在停在这里说清楚
+    if (dl.w > 0 && dl.h > 0) {
+      const wantRatio = t.w / t.h;
+      const gotRatio = dl.w / dl.h;
+      const dev = Math.abs(gotRatio - wantRatio) / wantRatio;
+      if (dev > 0.08) {
+        log('tile ' + (k + 1) + ' 比例异常：切片 ' + t.w + '×' + t.h + '，回图 ' + dl.w + '×' + dl.h);
+        throw new Error('第 ' + (k + 1) + ' 块豆包回图比例不对（回 ' + dl.w + '×' + dl.h +
+          '，切片是 ' + t.w + '×' + t.h + '），拼回去会被裁掉大半，已停在这里。' +
+          '多半是带了参考图或提示词把画幅带跑 —— 把「全图分块」切回「关闭」，用整幅单张重跑');
+      }
+    }
     job.done[String(t.i)] = { file: dl.file, w: dl.w, h: dl.h };
     saveJob(job);
     log('tile ' + (k + 1) + '/' + total + ' done ' + dl.w + '×' + dl.h + ' -> ' + dl.file);
