@@ -844,7 +844,7 @@ function init() {
 
   // 面板一加载就报个到：后台日志里能看到「panel v30」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=32').catch(() => {});
+  fetch(BASE + '/hi?v=34').catch(() => {});
 }
 
 init();
