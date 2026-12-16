@@ -140,10 +140,19 @@ function clearStale() {
   return true;
 }
 
+// 分块全图每一块都要单独等豆包出图（约 2.5～3 分钟，串行），硬超时必须按档位放宽：
+// 高 24 块级、中 12 块级、低 6 块级（按 3648×5472），每块再留出上传/下载/重试的余量
+const TILE_HARD_TIMEOUT = {
+  high: 110 * 60 * 1000,
+  mid: 65 * 60 * 1000,
+  low: 35 * 60 * 1000,
+};
+
 // 起一单：任务号、状态复位、硬超时都在这里，具体干什么由 fn 决定。
 // 「执行」和「回传」共用这套 —— 两者都会有卡死的可能，出口也得一样
-function launch(label, busyMsg, fn) {
+function launch(label, busyMsg, fn, timeoutMs) {
   if (state.running && !clearStale()) return { ok: false, error: busyMsg };
+  const hardMs = timeoutMs || HARD_TIMEOUT;
 
   const taskId = 'p' + Date.now().toString(36);
   const run = { cancelled: false };
@@ -160,11 +169,11 @@ function launch(label, busyMsg, fn) {
 
   const guard = setTimeout(() => {
     if (state.taskId === taskId && state.running) {
-      log('watchdog: 任务超过 ' + Math.round(HARD_TIMEOUT / 60000) + ' 分钟，强制收尾');
+      log('watchdog: 任务超过 ' + Math.round(hardMs / 60000) + ' 分钟，强制收尾');
       run.cancelled = true;
-      finish(taskId, false, '任务超时（已等 ' + Math.round(HARD_TIMEOUT / 60000) + ' 分钟），可点「重试」或「回传」');
+      finish(taskId, false, '任务超时（已等 ' + Math.round(hardMs / 60000) + ' 分钟），可点「重试」或「回传」');
     }
-  }, HARD_TIMEOUT);
+  }, hardMs);
 
   (async () => {
     try {
@@ -187,14 +196,16 @@ function launch(label, busyMsg, fn) {
 }
 
 function startRun(payload) {
+  const payloadTier = String(payload.tileFull || '');
   return launch('准备中', '上一单还在跑，先点「取消」再执行', (h) => flow.runFlow({
     prompt: payload.prompt,
     maskMode: payload.maskMode,
     uploadScope: payload.uploadScope,
+    tileFull: payload.tileFull,
     ref: payload.ref,
     onStep: h.onStep,
     shouldAbort: h.shouldAbort,
-  }));
+  }), TILE_HARD_TIMEOUT[payloadTier] || HARD_TIMEOUT);
 }
 
 // 回传：图已经在手里（或豆包页面上已经生成），只是没贴进 PS。
