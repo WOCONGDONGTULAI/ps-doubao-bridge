@@ -3,8 +3,62 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { session, webContents, nativeImage } = require('electron');
 const bridge = require('./ps/bridge');
+const stitch = require('./stitch');
 
 const PARTITION = 'persist:doubao';
+
+// ---------------- 全图分块三档 ----------------
+// tile = 每块长边上限（px），overlap = 相邻块的重叠像素（重叠区拼合时羽化过渡）。
+// 块越小越清晰，但块数越多、等得越久：豆包一张约 2.5～3 分钟，而且只能串行。
+// 以 3648×5472 为例：高 4×6=24 块 ≈ 60～70 分钟；中 3×4=12 块 ≈ 30～36 分钟；低 2×3=6 块 ≈ 15～18 分钟。
+const TILE_TIERS = {
+  high: { key: 'high', label: '高', tile: 1024, overlap: 96 },
+  mid: { key: 'mid', label: '中', tile: 1536, overlap: 96 },
+  low: { key: 'low', label: '低', tile: 2048, overlap: 96 },
+};
+
+// 分块进度落盘：每跑完一块写一次，失败/取消后「重试」可以接着跑，不用让豆包把改好的块重画
+const JOB_FILE = path.join(bridge.BRIDGE_DIR, 'tile_job.json');
+let tileJob = null;
+
+function saveJob(job) {
+  tileJob = job;
+  try {
+    bridge.ensureDir();
+    fs.writeFileSync(JOB_FILE, JSON.stringify(job));
+  } catch (e) {
+    log('保存分块进度失败: ' + (e && e.message));
+  }
+}
+
+function loadJob(fresh) {
+  if (!fresh && tileJob) return tileJob;
+  try {
+    tileJob = JSON.parse(fs.readFileSync(JOB_FILE, 'utf8'));
+  } catch (e) {
+    tileJob = null;
+  }
+  return tileJob;
+}
+
+// 参考图（可选）：拖进面板的那张「照着这个来」的图。
+// 面板给的是本机文件路径（UXP 里把整张图 base64 塞 HTTP body 太重），这里读成 base64
+function readRef(refOpt) {
+  if (!refOpt || !(refOpt.base64 || refOpt.path)) return null;
+  const ref = Object.assign({}, refOpt);
+  if (!ref.base64) {
+    const rp = String(ref.path);
+    const ext = path.extname(rp).toLowerCase();
+    if (!/^\.(png|jpe?g|webp|gif|bmp)$/.test(ext)) throw new Error('参考图格式不支持，用 png / jpg / webp');
+    let st = null;
+    try { st = fs.statSync(rp); } catch (e) { throw new Error('读不到参考图：' + rp); }
+    if (st.size > 24 * 1024 * 1024) throw new Error('参考图太大了（超过 24MB）');
+    ref.base64 = fs.readFileSync(rp).toString('base64');
+    ref.type = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/jpeg';
+    ref.name = ref.name || path.basename(rp);
+  }
+  return ref;
+}
 
 function log(...args) {
   try {
@@ -458,7 +512,7 @@ async function downloadImage(urls, want) {
  * @param {{prompt:string, maskMode:string, uploadScope:string, ref:object, onStep?:Function, shouldAbort?:Function}} opts
  *   shouldAbort：返回 true 表示用户点了「取消」，流程在下一个检查点体面退出
  */
-async function runFlow(opts) {
+async function runSingle(opts) {
   const prompt = String(opts.prompt || '').trim();
   const step = opts.onStep || (() => {});
   const shouldAbort = opts.shouldAbort || (() => false);
@@ -466,23 +520,7 @@ async function runFlow(opts) {
   const wc = findGuest();
   if (!wc) throw new Error('豆包页面不在');
 
-  // 参考图（可选）：拖进面板的那张「照着这个来」的图。
-  // 面板给的是本机文件路径（UXP 里把整张图 base64 塞 HTTP body 太重），这里读成 base64
-  let ref = null;
-  if (opts.ref && (opts.ref.base64 || opts.ref.path)) {
-    ref = Object.assign({}, opts.ref);
-    if (!ref.base64) {
-      const rp = String(ref.path);
-      const ext = path.extname(rp).toLowerCase();
-      if (!/^\.(png|jpe?g|webp|gif|bmp)$/.test(ext)) throw new Error('参考图格式不支持，用 png / jpg / webp');
-      let st = null;
-      try { st = fs.statSync(rp); } catch (e) { throw new Error('读不到参考图：' + rp); }
-      if (st.size > 24 * 1024 * 1024) throw new Error('参考图太大了（超过 24MB）');
-      ref.base64 = fs.readFileSync(rp).toString('base64');
-      ref.type = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/jpeg';
-      ref.name = ref.name || path.basename(rp);
-    }
-  }
+  const ref = readRef(opts.ref);
 
   checkAbort();
   step('读取 PS 选区…');
@@ -598,6 +636,231 @@ async function runFlow(opts) {
   };
 }
 
+/**
+ * 主流程入口：面板带了「全图分块」档位就先探测画布 ——
+ *   · 没选区 → 走分块流程（runTiled）
+ *   · 有选区 → 选区优先，退回原来的单张流程（只改框内）
+ * 没带档位 → 就是原来的单张流程。
+ */
+async function runFlow(opts) {
+  const tierKey = String(opts.tileFull || '');
+  const tier = TILE_TIERS[tierKey];
+  if (!tier) return runSingle(opts);
+
+  const step = opts.onStep || (() => {});
+  const shouldAbort = opts.shouldAbort || (() => false);
+  const checkAbort = () => { if (shouldAbort()) throw abortError(); };
+  const wc = findGuest();
+  if (!wc) throw new Error('豆包页面不在');
+
+  step('检查画布和选区…');
+  const probe = await bridge.probe();
+  if (probe.hasSel) {
+    log('tileFull=' + tierKey + ' 但画布上有选区，退回单张选区流程');
+    const r = await runSingle(opts);
+    return Object.assign({}, r, { tileSkip: 'selection' });
+  }
+  checkAbort();
+  return runTiled(opts, tier, tierKey, probe, step, shouldAbort, wc);
+}
+
+/**
+ * 全图分块：整幅切块 → 逐块发给豆包 → 拼回整图 → 贴回一层。
+ * 选区优先由调用方保证（有选区不会进来）。
+ */
+async function runTiled(opts, tier, tierKey, probe, step, shouldAbort, wc) {
+  const checkAbort = () => { if (shouldAbort()) throw abortError(); };
+  const prompt = String(opts.prompt || '').trim();
+  const docW = Number(probe.doc && probe.doc[0]) || 0;
+  const docH = Number(probe.doc && probe.doc[1]) || 0;
+  if (!(docW > 0 && docH > 0)) throw new Error('读不到画布尺寸，没法切图');
+  const rectFull = [0, 0, docW, docH];
+
+  // 断点续跑：同一档位 + 同一句描述 + 同一画布尺寸 + 上次还没贴完，而且切好的块都还在，
+  // 就跳过已经跑完的块（每块两三分钟，12 块跑到第 10 块失败不能从头再来）
+  let job = null;
+  const prev = loadJob(true);
+  const prevOk = prev && prev.placed !== true &&
+    prev.tier === tierKey && prev.prompt === prompt &&
+    prev.doc && prev.doc[0] === docW && prev.doc[1] === docH &&
+    Array.isArray(prev.tiles) && prev.tiles.length > 0 &&
+    prev.tiles.every((t) => { try { return fs.existsSync(t.png); } catch (e) { return false; } });
+  if (prevOk) {
+    job = prev;
+    const doneN = job.tiles.filter((t) => {
+      const d = job.done && job.done[String(t.i)];
+      try { return !!(d && d.file && fs.existsSync(d.file)); } catch (e) { return false; }
+    }).length;
+    log('resume tile job ' + job.id + ' done=' + doneN + '/' + job.tiles.length);
+    if (doneN > 0 && doneN < job.tiles.length) step('接着上次跑：已完成 ' + doneN + '/' + job.tiles.length + ' 块');
+  } else {
+    step('按像素切图（' + tier.label + '档 · 每块 ' + tier.tile + 'px）…');
+    const plan = await bridge.exportTiles(tier.tile, tier.overlap);
+    if (plan.hasSel) {
+      // 极端情况：探测之后用户又框了选区 —— 还是选区优先
+      log('exportTiles 发现选区，退回单张选区流程');
+      const r = await runSingle(opts);
+      return Object.assign({}, r, { tileSkip: 'selection' });
+    }
+    job = {
+      id: 'tile_' + Date.now().toString(36),
+      ts: Date.now(),
+      tier: tierKey,
+      prompt,
+      maskMode: opts.maskMode || 'clip',
+      doc: [docW, docH],
+      cols: plan.cols,
+      rows: plan.rows,
+      tilePx: plan.tilePx,
+      overlap: plan.overlap,
+      tiles: plan.tiles,
+      done: {},
+      outFile: null,
+      placed: false,
+    };
+    saveJob(job);
+    log('tile plan ' + job.id + ' ' + job.cols + 'x' + job.rows + '=' + job.tiles.length +
+        ' tilePx=' + JSON.stringify(job.tilePx) + ' doc=' + docW + 'x' + docH);
+  }
+
+  const total = job.tiles.length;
+  const wanted = opts.maskMode || 'clip';
+  // 全图分块铺满整张画布，没有「只保留选区内」可言：不加蒙版 或 显示全部
+  const maskMode = wanted === 'none' ? 'none' : 'reveal';
+  const ref = readRef(opts.ref);
+
+  // 先记一笔「这一单在跑」：中途失败/取消时面板的「回传」能给出准确提示，
+  // 所有块跑完后这里会被替换成拼好的整图
+  saveShot({
+    tiled: true,
+    jobId: job.id,
+    tier: tierKey,
+    cols: job.cols,
+    rows: job.rows,
+    count: total,
+    file: null,
+    w: 0,
+    h: 0,
+    rect: rectFull.slice(),
+    sel: rectFull.slice(),
+    scope: 'doc',
+    needLong: Math.max(docW, docH),
+    maskMode,
+    placed: false,
+    ts: Date.now(),
+  });
+
+  for (let k = 0; k < total; k++) {
+    const t = job.tiles[k];
+    const prevDone = job.done[String(t.i)];
+    if (prevDone && prevDone.file && fs.existsSync(prevDone.file)) {
+      log('skip tile ' + (k + 1) + '/' + total + '（上次已完成）');
+      continue;
+    }
+    checkAbort();
+    const tag = '第 ' + (k + 1) + '/' + total + ' 块';
+
+    step(tag + ' · 发给豆包…');
+    let base64 = '';
+    try {
+      base64 = fs.readFileSync(t.png).toString('base64');
+    } catch (e) {
+      throw new Error('切好的块找不到了：' + t.png + '（点「重试」重新切图）');
+    }
+    const exTile = { base64, png: t.png, rect: [t.x, t.y, t.w, t.h], sel: null, scope: 'tile', doc: [docW, docH] };
+    await uploadImage(exTile, wc, ref);
+    checkAbort();
+
+    step(tag + ' · 等豆包接收图片…');
+    const attached = await waitAttachment(wc, ref ? 2 : 1);
+    log('tile ' + (k + 1) + ' attached=' + attached);
+
+    checkAbort();
+    step(tag + ' · 填写描述…');
+    // 每块都补一句上下文：豆包默认会「重新画一遍」，不交代清楚就会把这一块当独立小图重构图，
+    // 拼回去接缝全对不上
+    const ctxLine = '这是整幅图切成的其中一块（第 ' + (k + 1) + '/' + total + ' 块，第 ' +
+      (t.row + 1) + ' 行第 ' + (t.col + 1) + ' 列）。请只修改并输出这一块本身：' +
+      '保持原有构图、主体位置与透视，光影和色调要和相邻区域一致；' +
+      '不要重新构图，不要加边框、水印或文字。修改要求：';
+    const finalPrompt = ref
+      ? '第一张是参考图，第二张是要修改的图。' + ctxLine + (prompt || '照着参考图的感觉改这一块') + '（保持图里的人不要换脸）'
+      : ctxLine + (prompt || '按这个描述修改这一块');
+    await setPrompt(finalPrompt, wc);
+
+    checkAbort();
+    const before = await snapshotImages(wc);
+    const beforeReply = await replyState(wc);
+
+    step(tag + ' · 发送，等豆包出图…');
+    await clickSend(wc);
+    const got = await waitResult(wc, before, beforeReply, RESULT_TIMEOUT, (sec) => {
+      step(tag + ' · 等豆包出图… ' + sec + 's');
+    }, shouldAbort);
+    const url = String(got.best || '');
+    log('tile ' + (k + 1) + ' result url=' + url.slice(0, 90) + ' candidates=' + got.pool.length);
+
+    checkAbort();
+    step(tag + ' · 下载生成图…');
+    const dl = await downloadImage(got.pool.length ? got.pool : [url], Math.max(t.w, t.h));
+    job.done[String(t.i)] = { file: dl.file, w: dl.w, h: dl.h };
+    saveJob(job);
+    log('tile ' + (k + 1) + '/' + total + ' done ' + dl.w + '×' + dl.h + ' -> ' + dl.file);
+  }
+
+  checkAbort();
+  let outFile = job.outFile && fs.existsSync(job.outFile) ? job.outFile : null;
+  if (!outFile) {
+    step('把 ' + total + ' 块拼合整图（' + docW + '×' + docH + '）…');
+    outFile = path.join(bridge.ensureDir(), 'full_' + job.id + '.png');
+    await stitch.stitchTiles(job, outFile);
+    job.outFile = outFile;
+    saveJob(job);
+  }
+
+  // 拼好了：回传记录换成这张整图，之后「回传」可以直接把它再贴一次
+  saveShot(Object.assign({}, loadShot(), {
+    file: outFile,
+    w: docW,
+    h: docH,
+    placed: false,
+    ts: Date.now(),
+  }));
+
+  checkAbort();
+  step('贴回图层并加蒙版…');
+  const placed = await bridge.placeResult(outFile, rectFull, rectFull, maskMode, 300000);
+  job.placed = true;
+  job.placedAt = Date.now();
+  saveJob(job);
+  markPlaced(placed);
+  log('tiled placed ' + JSON.stringify(placed));
+
+  return {
+    ok: true,
+    tiled: {
+      tier: tierKey,
+      label: tier.label,
+      cols: job.cols,
+      rows: job.rows,
+      count: total,
+      tilePx: job.tilePx,
+      overlap: job.overlap,
+    },
+    file: outFile,
+    selPng: job.tiles[0].png,
+    sel: rectFull.slice(),
+    rect: rectFull.slice(),
+    scope: 'doc',
+    bounds: placed.bounds,
+    mask: placed.mask,
+    hasMask: placed.hasMask,
+    resultPx: [docW, docH],
+    needPx: Math.max(docW, docH),
+    upscale: 1,
+  };
+}
+
 // 把豆包页面上「这一单新出的图」按像素大小排出来。
 // beforeUrls 是发送前就存在的那批，必须排掉 —— 否则会把上一单的图当成本单结果
 async function pageImages(wc, beforeUrls) {
@@ -646,6 +909,8 @@ async function rescue(opts) {
   if (!Array.isArray(shot.rect) || shot.rect.length < 4) {
     throw new Error('回传记录里没有选区位置，没法贴（重新跑一单吧）');
   }
+  // 全图分块的「回传」走另一条路：所有块都在就拼合后贴回；还差块就告诉用户接着跑
+  if (shot.tiled) return rescueTiled(shot, step, shouldAbort, checkAbort);
 
   let file = null;
   try { file = shot.file && fs.existsSync(shot.file) ? shot.file : null; } catch (e) { file = null; }
@@ -701,4 +966,85 @@ async function rescue(opts) {
   };
 }
 
-module.exports = { runFlow, rescue, shotInfo, findGuest, inPage, downloadImage };
+/**
+ * 全图分块的回传：不碰豆包。
+ *   · 所有块都改完（只是拼合或贴回失败）→ 拼合（若还没拼）并贴回整图
+ *   · 还有块没跑完 → 说明还差几块，让用户点「重试」接着跑
+ */
+async function rescueTiled(shot, step, shouldAbort, checkAbort) {
+  const job = loadJob(true);
+  if (!job || job.id !== shot.jobId) {
+    throw new Error('找不到这一单的分块记录，点「重试」重新跑吧');
+  }
+  const total = job.tiles.length;
+  const missing = [];
+  for (const t of job.tiles) {
+    const d = job.done && job.done[String(t.i)];
+    try {
+      if (!d || !d.file || !fs.existsSync(d.file)) missing.push(t.i + 1);
+    } catch (e) { missing.push(t.i + 1); }
+  }
+  if (missing.length) {
+    throw new Error('分块还差 ' + missing.length + ' 块没跑完（已完成 ' + (total - missing.length) + '/' + total + '），点「重试」接着跑');
+  }
+
+  const docW = Number(job.doc && job.doc[0]) || 0;
+  const docH = Number(job.doc && job.doc[1]) || 0;
+  const rectFull = [0, 0, docW, docH];
+
+  let outFile = job.outFile && fs.existsSync(job.outFile) ? job.outFile : null;
+  if (!outFile) {
+    checkAbort();
+    step('把 ' + total + ' 块拼合整图…');
+    outFile = path.join(bridge.ensureDir(), 'full_' + job.id + '.png');
+    await stitch.stitchTiles(job, outFile);
+    job.outFile = outFile;
+    saveJob(job);
+  }
+
+  checkAbort();
+  step('贴回图层并加蒙版…');
+  // 蒙版策略沿用发起那一单时定下的（全图分块只有 none / reveal 两种）
+  const mask = shot.maskMode === 'none' ? 'none' : 'reveal';
+  const placed = await bridge.placeResult(outFile, rectFull, rectFull, mask, 300000);
+  job.placed = true;
+  job.placedAt = Date.now();
+  saveJob(job);
+  log('tiled rescued ' + JSON.stringify(placed));
+
+  saveShot(Object.assign({}, shot, {
+    file: outFile,
+    w: docW,
+    h: docH,
+    placed: true,
+    bounds: placed.bounds,
+    hasMask: placed.hasMask,
+    rescuedAt: Date.now(),
+  }));
+
+  return {
+    ok: true,
+    rescued: true,
+    tiled: {
+      tier: job.tier,
+      label: (TILE_TIERS[job.tier] || {}).label || '',
+      cols: job.cols,
+      rows: job.rows,
+      count: total,
+      tilePx: job.tilePx,
+      overlap: job.overlap,
+    },
+    file: outFile,
+    sel: rectFull.slice(),
+    rect: rectFull.slice(),
+    scope: 'doc',
+    bounds: placed.bounds,
+    mask: placed.mask,
+    hasMask: placed.hasMask,
+    resultPx: [docW, docH],
+    needPx: Math.max(docW, docH),
+    upscale: 1,
+  };
+}
+
+module.exports = { runFlow, rescue, shotInfo, findGuest, inPage, downloadImage, TILE_TIERS };
