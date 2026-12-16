@@ -82,9 +82,41 @@ async function stitchTiles(job, outFile) {
   return { file: outFile, bytes: buf.length, ms: Date.now() - t0 };
 }
 
+/**
+ * 自动对位：把回图按 (s, dx, dy) 缩放平移后铺到 outW×outH 的画布上，烘成一张 PNG。
+ * 盖不满画布的边角用边缘像素拉伸补满，避免透明缝／露出底图。
+ * 变换和 align.js 的估计公式一致：out(x,y) = res( c + ((x,y) - (dx,dy) - c) / s )
+ */
+async function bakeAligned(spec, outFile) {
+  const w = ensureWindow();
+  await w.loadFile(path.join(__dirname, 'ui', 'stitch.html'));
+  const payload = {
+    url: pathToFileURL(spec.imgFile).href,
+    w: Math.round(spec.outW),
+    h: Math.round(spec.outH),
+    s: Number(spec.s),
+    dx: Number(spec.dx),
+    dy: Number(spec.dy),
+  };
+  const t0 = Date.now();
+  let dataUrl = '';
+  try {
+    dataUrl = await w.webContents.executeJavaScript(`window.dyAlign(${JSON.stringify(payload)})`, true);
+  } catch (e) {
+    throw new Error('自动对位渲染失败：' + (e && e.message ? e.message : String(e)));
+  }
+  const head = 'data:image/png;base64,';
+  if (!dataUrl || dataUrl.indexOf(head) !== 0) throw new Error('自动对位渲染失败：返回内容不是图片');
+  const buf = Buffer.from(dataUrl.slice(head.length), 'base64');
+  if (buf.length < 1000) throw new Error('自动对位渲染失败：结果太小（' + buf.length + 'B）');
+  fs.writeFileSync(outFile, buf);
+  log('aligned -> ' + outFile + ' ' + buf.length + 'B ' + (Date.now() - t0) + 'ms');
+  return { file: outFile, bytes: buf.length, ms: Date.now() - t0 };
+}
+
 function closeWindow() {
   try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) {}
   win = null;
 }
 
-module.exports = { stitchTiles, closeWindow };
+module.exports = { stitchTiles, bakeAligned, closeWindow };
