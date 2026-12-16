@@ -4,6 +4,15 @@
 <body>
 <canvas id="c"></canvas>
 <script>
+function dyLoad(src) {
+  return new Promise(function (res, rej) {
+    var im = new Image();
+    im.onload = function () { res(im); };
+    im.onerror = function () { rej(new Error('读不到这张图: ' + src)); };
+    im.src = src;
+  });
+}
+
 // 由 stitch.js 在隐藏窗口里调用：按原坐标把每块画回整图，重叠区线性羽化。
 // 拼合规则和 dayuPlace 一致：每块等比铺满自己的矩形（cover），多出来的部分裁掉。
 window.dyStitch = async function (spec) {
@@ -15,14 +24,7 @@ window.dyStitch = async function (spec) {
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, spec.w, spec.h);
 
-  function load(src) {
-    return new Promise(function (res, rej) {
-      var im = new Image();
-      im.onload = function () { res(im); };
-      im.onerror = function () { rej(new Error('读不到这一块: ' + src)); };
-      im.src = src;
-    });
-  }
+  var load = dyLoad;
 
   // 按行优先顺序画：左边的块、上边的块先铺底，后面的块在重叠区淡入盖上去
   var tiles = spec.tiles.slice().sort(function (a, b) {
@@ -62,6 +64,41 @@ window.dyStitch = async function (spec) {
     }
     ctx.drawImage(off, t.x, t.y);
   }
+  return c.toDataURL('image/png');
+};
+
+// 自动对位：把回图按 (s, dx, dy) 缩放平移后铺到 w×h 画布上（cover 基准 + 额外变换）。
+// 变换公式：画布像素 X = k*img + tx，其中 k = s*coverScale，中心落在 (w/2+dx, h/2+dy)。
+// 缩小/平移后盖不满的边角用最外一圈像素拉伸补满 —— 换背景这类任务边缘是纯色/纹理，
+// 拉伸看不出接缝，也不会露透明或底图。
+window.dyAlign = async function (spec) {
+  var c = document.getElementById('c');
+  c.width = spec.w;
+  c.height = spec.h;
+  var ctx = c.getContext('2d');
+  var img = await dyLoad(spec.url);
+  var iw = img.naturalWidth, ih = img.naturalHeight;
+  var cs = Math.max(spec.w / iw, spec.h / ih);
+  var k = spec.s * cs;
+  var tx = spec.w / 2 + spec.dx - k * iw / 2;
+  var ty = spec.h / 2 + spec.dy - k * ih / 2;
+
+  ctx.save();
+  ctx.setTransform(k, 0, 0, k, tx, ty);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0);
+  ctx.restore();
+
+  var x0 = tx, y0 = ty, x1 = tx + k * iw, y1 = ty + k * ih;
+  var l = Math.max(0, Math.ceil(x0)), t = Math.max(0, Math.ceil(y0));
+  var r = Math.min(spec.w, Math.floor(x1)), b = Math.min(spec.h, Math.floor(y1));
+  if (l >= r || t >= b) throw new Error('对位变换把画面移出画布了');
+  // 上 / 下 / 左 / 右四条边：把最外一行（列）像素拉伸补满空缺
+  if (t > 0) ctx.drawImage(c, l, t, r - l, 1, l, 0, r - l, t);
+  if (b < spec.h) ctx.drawImage(c, l, b - 1, r - l, 1, l, b, r - l, spec.h - b);
+  if (l > 0) ctx.drawImage(c, l, 0, 1, spec.h, 0, 0, l, spec.h);
+  if (r < spec.w) ctx.drawImage(c, r - 1, 0, 1, spec.h, r, 0, spec.w - r, spec.h);
   return c.toDataURL('image/png');
 };
 </script>
