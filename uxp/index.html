@@ -37,6 +37,15 @@
     <option value="none">不加蒙版</option>
   </select>
 
+  <!-- 全图分块：只有「没框选区 + 这里选了高/中/低」才生效；框了选区仍是选区优先 -->
+  <div class="label tilek">全图分块（没框选时）</div>
+  <select id="tileMode">
+    <option value="">关闭 · 整幅单张</option>
+    <option value="high">高 · 1024/块（最清晰，最慢）</option>
+    <option value="mid">中 · 1536/块（推荐）</option>
+    <option value="low">低 · 2048/块（最快）</option>
+  </select>
+
   <div class="runrow">
     <button id="btnRun" class="primary">执行</button>
     <button id="btnRescue" class="rescue" title="把上一单拿到的图重新贴回 PS（不再让豆包重画）">回传</button>
@@ -58,8 +67,8 @@
   <div class="step" id="step">等待指令</div>
 
   <div class="foot" id="foot">
-    <span id="footHint">框住哪就只改哪 · 不框就是整幅</span>
-    <span class="ver" id="ver">v31</span>
+    <span id="footHint">框住哪就只改哪 · 不框就按档位改整幅</span>
+    <span class="ver" id="ver">v32</span>
   </div>
 
   <script src="main.js"></script>
