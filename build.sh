@@ -47,7 +47,7 @@ rm -f "$APP/Contents/Resources/electron.icns"
 
 echo "==> 放入应用代码"
 mkdir -p "$APP/Contents/Resources/app"
-for f in main.js preload.js server.js automation.js package.json README.md; do
+for f in main.js preload.js server.js automation.js stitch.js package.json README.md; do
   [ -f "$ROOT/$f" ] && cp "$ROOT/$f" "$APP/Contents/Resources/app/"
 done
 cp -a "$ROOT/ps"    "$APP/Contents/Resources/app/"
