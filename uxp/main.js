@@ -567,6 +567,8 @@ function applyState(s) {
     if (soft) lines.push(soft);
     // 选了全图分块但画布上有选区：后台按选区优先走了单张流程，这里明说一句
     if (r.tileSkip === 'selection') lines.push('画布上有选区，按框内改（全图分块没生效）');
+    // 带了参考图：分块会被参考图的画幅/内容带跑（实测方形切片回来 2:3 人像），后台自动改走整幅单张
+    if (r.tileSkip === 'ref') lines.push('带了参考图，按整幅单张改（全图分块没生效：分块会被参考图带跑）');
     setStep(lines.join('\n'));
     setRunning(false);
     showRetry(false);
@@ -844,7 +846,7 @@ function init() {
 
   // 面板一加载就报个到：后台日志里能看到「panel v30」，据此判断 PS 到底加载了哪一版。
   // 排查「改了面板却没生效」时，这一行能省掉很多猜。
-  fetch(BASE + '/hi?v=35').catch(() => {});
+  fetch(BASE + '/hi?v=36').catch(() => {});
 }
 
 init();
