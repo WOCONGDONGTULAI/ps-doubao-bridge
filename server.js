@@ -202,6 +202,8 @@ function startRun(payload) {
     maskMode: payload.maskMode,
     uploadScope: payload.uploadScope,
     tileFull: payload.tileFull,
+    // 自动对位：默认开（面板传 false 才关）
+    autoAlign: payload.autoAlign !== false,
     ref: payload.ref,
     onStep: h.onStep,
     shouldAbort: h.shouldAbort,
